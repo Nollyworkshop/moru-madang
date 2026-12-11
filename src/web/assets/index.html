@@ -46,7 +46,7 @@
 </main>
 
 <footer class="yard-foot">
-  <span>moru-madang 초안 · 로컬 JSON 저장 · 인증 없음 (이 컴퓨터에서만 쓰세요)</span>
+  <span>moru-madang · 본체는 GitHub 이슈, 로컬 JSON은 캐시 · 인증 없음 (이 컴퓨터에서만 쓰세요)</span>
   <span id="refreshed"></span>
 </footer>
 
@@ -69,8 +69,30 @@
       <div class="pick" id="leave-from"></div>
     </div>
     <div class="field">
-      <span>받는 쪽 <em>(아무도 고르지 않으면 모두에게)</em></span>
+      <span>받는 쪽 <em>(필수. 모두에게는 '모두에게'를 고르세요)</em></span>
       <div class="pick" id="leave-to"></div>
+    </div>
+    <div class="field-row">
+      <label class="field">
+        <span>종류</span>
+        <select name="kind">
+          <option value="task" selected>할 일 (task)</option>
+          <option value="question">질문 (question)</option>
+          <option value="fyi">알림 (fyi)</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>우선순위</span>
+        <select name="priority">
+          <option value="low">낮음 (low)</option>
+          <option value="normal" selected>보통 (normal)</option>
+          <option value="high">높음 (high)</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>기한 (선택)</span>
+        <input type="datetime-local" name="due">
+      </label>
     </div>
     <label class="field">
       <span>내용</span>

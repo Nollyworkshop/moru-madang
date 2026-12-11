@@ -3,13 +3,17 @@
 //! - `GET /`                       마당 화면 (한 장짜리 HTML + CSS + JS)
 //! - `GET /api/yard`               참여자, 단계, 모든 일감
 //! - `GET /api/issues/{id}`        일감 하나와 쪽지
-//! - `POST /api/issues`            일감 맡기기 `{title, body, from, to: []}`
+//! - `POST /api/issues`            일감 맡기기 `{title, body, from, to: [], kind?, priority?, due?}`
 //! - `POST /api/issues/{id}/notes` 쪽지 붙이기 `{author, body}`
-//! - `POST /api/issues/{id}/status` 상태 바꾸기 `{status}` (전이 규칙은 `Status::can_transition_to`)
+//! - `POST /api/issues/{id}/status` 상태 바꾸기 `{status, actor?, result?}` (전이 규칙은 `Status::can_transition_to`)
+//! - `POST /api/issues/{id}/seen`  읽음 표시 `{agent}`
+//! - `POST /api/issues/{id}/result` 결과 남기기 `{result}`
 //!
 //! 인증은 없다. 기본으로 127.0.0.1에만 열고, 밖으로 공개하지 않는다.
+//! 거두기/취소는 맡긴 쪽 또는 `owner`만 할 수 있어서, 상태 바꾸기 요청에는
+//! `actor`를 함께 보낸다.
 
-use crate::model::{Agent, Issue, NewIssue, Status};
+use crate::model::{Agent, Issue, Kind, NewIssue, Priority, Status};
 use crate::store::{ListFilter, Store, StoreError};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -45,6 +49,8 @@ pub fn router(store: SharedStore) -> Router {
         .route("/api/issues/{id}", get(get_issue))
         .route("/api/issues/{id}/notes", post(add_note))
         .route("/api/issues/{id}/status", post(set_status))
+        .route("/api/issues/{id}/seen", post(mark_seen))
+        .route("/api/issues/{id}/result", post(set_result))
         .with_state(store)
 }
 
@@ -64,6 +70,7 @@ pub fn agent_view(a: Agent) -> AgentView {
         Agent::Duet => ("듀엣", "클로드 듀엣"),
         Agent::Moru => ("모루", "로컬 모루 앱"),
         Agent::Owner => ("주인", "사람"),
+        Agent::All => ("모두", "모두에게"),
     };
     AgentView { id: a.as_str(), name, role }
 }
@@ -82,6 +89,7 @@ pub fn stage_view(s: Status) -> StageView {
         Status::InProgress => ("화덕", "받는 쪽이 불에 올려 두드리는 중"),
         Status::Done => ("물통", "다 만들어 식히는 중. 확인을 기다림"),
         Status::Closed => ("거둔 자리", "확인을 마치고 거둬 간 일감"),
+        Status::Cancelled => ("버린 자리", "그만두기로 해서 치운 일감"),
     };
     StageView { status: s.as_str(), forge_name: s.forge_name(), place, desc }
 }
@@ -100,7 +108,8 @@ fn action_name(from: Status, to: Status) -> &'static str {
         Status::InProgress => "화덕에 올리기",
         Status::Done => "담금질하기",
         Status::Closed => "거두기",
-        Status::Open if from == Status::Closed => "다시 마당에 놓기",
+        Status::Cancelled => "치우기",
+        Status::Open if from == Status::Closed || from == Status::Cancelled => "다시 마당에 놓기",
         Status::Open => "선반에 도로 놓기",
     }
 }
@@ -160,6 +169,7 @@ impl From<StoreError> for ApiError {
             StoreError::NotFound(_) => StatusCode::NOT_FOUND,
             StoreError::Invalid(_) => StatusCode::BAD_REQUEST,
             StoreError::InvalidTransition { .. } => StatusCode::CONFLICT,
+            StoreError::Forbidden(_) => StatusCode::FORBIDDEN,
             StoreError::Io(_) | StoreError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         ApiError(code, e.to_string())
@@ -224,6 +234,13 @@ pub struct CreateReq {
     pub from: String,
     #[serde(default)]
     pub to: Vec<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    /// 기한. Unix 초 숫자 또는 RFC 3339 문자열.
+    #[serde(default)]
+    pub due: Option<serde_json::Value>,
 }
 
 async fn create_issue(
@@ -238,7 +255,29 @@ async fn create_issue(
         .map(|s| s.parse::<Agent>())
         .collect::<Result<Vec<_>, _>>()
         .map_err(bad)?;
-    let issue = lock(&store).create_issue(NewIssue { title: req.title, body: req.body, from, to })?;
+    let kind: Kind = match &req.kind {
+        Some(k) => k.parse().map_err(bad)?,
+        None => Kind::default(),
+    };
+    let priority: Priority = match &req.priority {
+        Some(p) => p.parse().map_err(bad)?,
+        None => Priority::default(),
+    };
+    let due: Option<u64> = match &req.due {
+        Some(serde_json::Value::Number(n)) => Some(n.as_u64().ok_or_else(|| bad("기한이 올바르지 않습니다".into()))?),
+        Some(serde_json::Value::String(s)) => Some(crate::model::parse_due(s).map_err(bad)?),
+        Some(_) => return Err(bad("기한은 Unix 초 숫자 또는 RFC 3339 문자열로 적어 주세요".into())),
+        None => None,
+    };
+    let issue = lock(&store).create_issue(NewIssue {
+        title: req.title,
+        body: req.body,
+        kind,
+        priority,
+        due,
+        from,
+        to,
+    })?;
     Ok((StatusCode::CREATED, Json(issue_view(issue))))
 }
 
@@ -261,6 +300,12 @@ async fn add_note(
 #[derive(Deserialize)]
 pub struct StatusReq {
     pub status: String,
+    /// 바꾸는 사람. closed/cancelled로 바꿀 때는 필수 (맡긴 쪽 또는 owner).
+    #[serde(default)]
+    pub actor: Option<String>,
+    /// done으로 올릴 때 함께 남길 결과 요약 + 링크.
+    #[serde(default)]
+    pub result: Option<String>,
 }
 
 async fn set_status(
@@ -270,5 +315,44 @@ async fn set_status(
 ) -> ApiResult<IssueView> {
     let Json(req) = req?;
     let status: Status = req.status.parse().map_err(bad)?;
-    Ok(Json(issue_view(lock(&store).set_status(id, status)?)))
+    let actor: Option<Agent> = match &req.actor {
+        Some(a) => Some(a.parse().map_err(bad)?),
+        None => None,
+    };
+    let mut store = lock(&store);
+    if status == Status::Done {
+        if let Some(r) = &req.result {
+            store.set_result(id, r)?;
+        }
+    }
+    Ok(Json(issue_view(store.set_status(id, status, actor)?)))
+}
+
+#[derive(Deserialize)]
+pub struct SeenReq {
+    pub agent: String,
+}
+
+async fn mark_seen(
+    State(store): State<SharedStore>,
+    Path(id): Path<u64>,
+    req: Result<Json<SeenReq>, JsonRejection>,
+) -> ApiResult<IssueView> {
+    let Json(req) = req?;
+    let agent: Agent = req.agent.parse().map_err(bad)?;
+    Ok(Json(issue_view(lock(&store).mark_seen(id, agent)?)))
+}
+
+#[derive(Deserialize)]
+pub struct ResultReq {
+    pub result: String,
+}
+
+async fn set_result(
+    State(store): State<SharedStore>,
+    Path(id): Path<u64>,
+    req: Result<Json<ResultReq>, JsonRejection>,
+) -> ApiResult<IssueView> {
+    let Json(req) = req?;
+    Ok(Json(issue_view(lock(&store).set_result(id, &req.result)?)))
 }

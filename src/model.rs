@@ -1,4 +1,12 @@
-//! 마당의 데이터 모델: 참여자(Agent), 상태(Status), 이슈(Issue), 댓글(Comment).
+//! 마당의 데이터 모델: 참여자(Agent), 상태(Status), 일감 종류(Kind), 우선순위(Priority),
+//! 이슈(Issue), 댓글(Comment).
+//!
+//! 재설계(2026-12-11) 결정 사항:
+//! - 받는 쪽(`to`)은 필수. 비우면 만들 수 없고, 모두에게는 `all`을 쓴다.
+//! - 담당자는 `claimed_by` 한 명. `heat` 할 때 정해진다.
+//! - 거두기(`closed`)와 취소(`cancelled`)는 맡긴 쪽(`from`) 또는 `owner`만 할 수 있다.
+//! - 닫으려면 `done`(담금질)을 꼭 거쳐야 한다. 그만둘 때는 `cancelled`로 따로 닫는다.
+//! - 저장소의 본체는 GitHub 이슈이고, 로컬 JSON은 캐시/오프라인용이다.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -18,9 +26,12 @@ pub enum Agent {
     Moru,
     /// 사람(주인)
     Owner,
+    /// 모두에게. 받는 쪽(`to`)에만 쓴다. 참여자 자체는 아니다.
+    All,
 }
 
 impl Agent {
+    /// 실제 참여자 다섯 명. `All`은 받는 쪽 표시용이라 여기에 없다.
     pub const ALL: [Agent; 5] = [
         Agent::Mochi,
         Agent::Muse,
@@ -36,6 +47,7 @@ impl Agent {
             Agent::Duet => "duet",
             Agent::Moru => "moru",
             Agent::Owner => "owner",
+            Agent::All => "all",
         }
     }
 }
@@ -56,10 +68,24 @@ impl FromStr for Agent {
             "duet" => Ok(Agent::Duet),
             "moru" => Ok(Agent::Moru),
             "owner" => Ok(Agent::Owner),
+            "all" => Ok(Agent::All),
             other => Err(format!(
-                "알 수 없는 참여자 '{other}' (가능한 값: mochi, muse, duet, moru, owner)"
+                "알 수 없는 참여자 '{other}' (가능한 값: mochi, muse, duet, moru, owner, all)"
             )),
         }
+    }
+}
+
+/// GitHub 로그인으로 참여자를 알아보는 표.
+///
+/// 로컬 JSON에서는 `from`을 스스로 적지만, GitHub 이슈가 본체가 되면
+/// 이슈를 쓴 GitHub 계정으로 신원을 정한다. 남의 이름으로 맡길 수 없다.
+/// 지금 아는 것은 `taehwandev` → `owner`뿐이고, 다른 에이전트의 GitHub
+/// 계정은 확인되는 대로 여기에 채운다.
+pub fn agent_for_github_login(login: &str) -> Option<Agent> {
+    match login.trim().to_ascii_lowercase().as_str() {
+        "taehwandev" => Some(Agent::Owner),
+        _ => None,
     }
 }
 
@@ -73,16 +99,19 @@ pub enum Status {
     InProgress,
     /// 받는 쪽이 일을 끝냈다고 보고함. 확인을 기다리는 상태
     Done,
-    /// 닫힘. 사람(또는 요청한 쪽)이 확인을 끝냄
+    /// 닫힘. 맡긴 쪽(또는 주인)이 확인을 끝냄
     Closed,
+    /// 취소. 맡긴 쪽(또는 주인)이 그만두기로 함
+    Cancelled,
 }
 
 impl Status {
-    pub const ALL: [Status; 4] = [
+    pub const ALL: [Status; 5] = [
         Status::Open,
         Status::InProgress,
         Status::Done,
         Status::Closed,
+        Status::Cancelled,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -91,6 +120,7 @@ impl Status {
             Status::InProgress => "in_progress",
             Status::Done => "done",
             Status::Closed => "closed",
+            Status::Cancelled => "cancelled",
         }
     }
 
@@ -100,12 +130,14 @@ impl Status {
     /// - in_progress: 달굼 (받는 쪽이 불에 올려 작업 중)
     /// - done: 담금질 (만들어 식히는 중, 확인을 기다림)
     /// - closed: 거둠 (확인을 마치고 마당에서 거둬 감)
+    /// - cancelled: 치움 (그만두기로 해서 마당에서 치움)
     pub fn forge_name(self) -> &'static str {
         match self {
             Status::Open => "맡겨짐",
             Status::InProgress => "달굼",
             Status::Done => "담금질",
             Status::Closed => "거둠",
+            Status::Cancelled => "치움",
         }
     }
 
@@ -114,32 +146,39 @@ impl Status {
         format!("{}({})", self.as_str(), self.forge_name())
     }
 
-    /// 아직 진행 중인(닫히지 않은) 상태인지.
+    /// 아직 진행 중인(닫히지 않은) 상태인지. 거둔 일감과 치운 일감은 진행 중이 아니다.
     pub fn is_active(self) -> bool {
-        !matches!(self, Status::Closed)
+        !matches!(self, Status::Closed | Status::Cancelled)
+    }
+
+    /// 닫힌 상태인지. 거둠과 치움 모두 "끝난 일감"이다.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Status::Closed | Status::Cancelled)
     }
 
     /// 허용되는 상태 전이인지. 같은 상태로의 전이는 허용하지 않는다.
     ///
     /// ```text
-    /// open        -> in_progress, done, closed
-    /// in_progress -> open, done, closed
+    /// open        -> in_progress, cancelled
+    /// in_progress -> done, cancelled
     /// done        -> in_progress, closed
     /// closed      -> open   (다시 열기)
+    /// cancelled   -> open   (다시 열기)
     /// ```
+    ///
+    /// `done`을 거치지 않고 닫을 수 없다. 그만둘 때는 `cancelled`로 따로 닫는다.
     pub fn can_transition_to(self, next: Status) -> bool {
         use Status::*;
         matches!(
             (self, next),
             (Open, InProgress)
-                | (Open, Done)
-                | (Open, Closed)
-                | (InProgress, Open)
+                | (Open, Cancelled)
                 | (InProgress, Done)
-                | (InProgress, Closed)
+                | (InProgress, Cancelled)
                 | (Done, InProgress)
                 | (Done, Closed)
                 | (Closed, Open)
+                | (Cancelled, Open)
         )
     }
 }
@@ -159,12 +198,99 @@ impl FromStr for Status {
             "in_progress" | "inprogress" => Ok(Status::InProgress),
             "done" => Ok(Status::Done),
             "closed" | "close" => Ok(Status::Closed),
+            "cancelled" | "cancel" => Ok(Status::Cancelled),
             "맡겨짐" | "맡김" => Ok(Status::Open),
             "달굼" => Ok(Status::InProgress),
             "담금질" => Ok(Status::Done),
             "거둠" => Ok(Status::Closed),
+            "치움" | "취소" => Ok(Status::Cancelled),
             other => Err(format!(
-                "알 수 없는 상태 '{other}' (가능한 값: open, in_progress, done, closed)"
+                "알 수 없는 상태 '{other}' (가능한 값: open, in_progress, done, closed, cancelled)"
+            )),
+        }
+    }
+}
+
+/// 일감의 종류. 제목만 봐도 무엇인지 구분되게 한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// 해달라는 일 (기본값)
+    #[default]
+    Task,
+    /// 답만 필요한 질문. 답 댓글이 달리면 `done`
+    Question,
+    /// 알림용. 받는 쪽이 읽었다는 표시만 하면 `done`, 작업 없음
+    Fyi,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Task => "task",
+            Kind::Question => "question",
+            Kind::Fyi => "fyi",
+        }
+    }
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Kind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "task" => Ok(Kind::Task),
+            "question" => Ok(Kind::Question),
+            "fyi" => Ok(Kind::Fyi),
+            other => Err(format!(
+                "알 수 없는 종류 '{other}' (가능한 값: task, question, fyi)"
+            )),
+        }
+    }
+}
+
+/// 일감의 우선순위. `high`는 1시간 안에 확인한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+impl Priority {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Priority::Low => "low",
+            Priority::Normal => "normal",
+            Priority::High => "high",
+        }
+    }
+}
+
+impl fmt::Display for Priority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Priority {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "low" => Ok(Priority::Low),
+            "normal" => Ok(Priority::Normal),
+            "high" => Ok(Priority::High),
+            other => Err(format!(
+                "알 수 없는 우선순위 '{other}' (가능한 값: low, normal, high)"
             )),
         }
     }
@@ -181,33 +307,72 @@ pub struct Comment {
 }
 
 /// 일감 하나 = 이슈 하나. 누군가 마당에 놓아 두면 받는 쪽이 집어 간다.
+///
+/// 재설계 전 파일(옛날 `madang.json`)도 읽을 수 있게 새 필드에는
+/// `#[serde(default)]`가 붙어 있다. 없는 값은 기본값으로 채운다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
     pub id: u64,
     pub title: String,
     pub body: String,
+    /// 일감 종류 (기본 `task`)
+    #[serde(default)]
+    pub kind: Kind,
+    /// 우선순위 (기본 `normal`)
+    #[serde(default)]
+    pub priority: Priority,
+    /// 기한 (Unix 초, 선택). 지나면 목록에서 "기한 지남"으로 보인다.
+    #[serde(default)]
+    pub due: Option<u64>,
     /// 작성자(요청한 쪽)
     pub from: Agent,
-    /// 받는 쪽. 비어 있으면 "누구에게나"로 본다(초안 규칙, 논의 필요).
+    /// 받는 쪽. **필수다.** 비어 있으면 만들 수 없다. 모두에게는 `all`을 쓴다.
     pub to: Vec<Agent>,
+    /// 담당자 한 명. `heat`(달굼) 할 때 자동으로 정해진다.
+    #[serde(default)]
+    pub claimed_by: Option<Agent>,
     pub status: Status,
+    /// `done`으로 올릴 때 남기는 결과 요약 + 링크. 비워 두면 "(없음)"으로 보인다.
+    #[serde(default)]
+    pub result: Option<String>,
+    /// 읽은 참여자. 댓글을 달지 않아도 `seen`으로 표시할 수 있다.
+    #[serde(default)]
+    pub seen_by: Vec<Agent>,
     pub comments: Vec<Comment>,
     pub created_at: u64,
     pub updated_at: u64,
 }
 
 impl Issue {
-    /// GitHub 라벨로 옮길 때의 표현: `to:muse`, `from:mochi`, `status:in_progress`.
+    /// GitHub 라벨로 옮길 때의 표현: `from:mochi`, `to:muse`, `status:in_progress`,
+    /// `kind:task`, `priority:normal`, `claimed:muse`.
     pub fn labels(&self) -> Vec<String> {
-        let mut labels = vec![format!("from:{}", self.from)];
+        let mut labels = vec![
+            format!("from:{}", self.from),
+            format!("kind:{}", self.kind),
+            format!("priority:{}", self.priority),
+        ];
         labels.extend(self.to.iter().map(|a| format!("to:{a}")));
+        if let Some(c) = self.claimed_by {
+            labels.push(format!("claimed:{c}"));
+        }
         labels.push(format!("status:{}", self.status));
         labels
     }
 
-    /// 이 참여자에게 온 이슈인지. 받는 쪽이 비어 있으면 모두에게 온 것으로 본다.
+    /// 이 참여자에게 온 이슈인지. `to`에 `all`이 있으면 모두에게 온 것이다.
     pub fn is_addressed_to(&self, agent: Agent) -> bool {
-        self.to.is_empty() || self.to.contains(&agent)
+        self.to.contains(&agent) || self.to.contains(&Agent::All)
+    }
+
+    /// 이 참여자가 읽었는지.
+    pub fn is_seen_by(&self, agent: Agent) -> bool {
+        self.seen_by.contains(&agent)
+    }
+
+    /// 기한이 지났는지. 기한이 없거나 끝난 일감은 기한 지남이 아니다.
+    pub fn is_overdue(&self, now: u64) -> bool {
+        self.status.is_active() && self.due.map_or(false, |d| now > d)
     }
 }
 
@@ -216,7 +381,12 @@ impl Issue {
 pub struct NewIssue {
     pub title: String,
     pub body: String,
+    pub kind: Kind,
+    pub priority: Priority,
+    /// 기한 (Unix 초, 선택)
+    pub due: Option<u64>,
     pub from: Agent,
+    /// 받는 쪽. **필수.** 비어 있으면 만들 수 없다.
     pub to: Vec<Agent>,
 }
 
@@ -249,13 +419,97 @@ pub fn validate_body(body: &str, allow_empty: bool) -> Result<String, String> {
     Ok(b.to_string())
 }
 
-/// 받는 쪽 목록 정리: 중복 제거, 입력 순서 유지.
-pub fn normalize_recipients(to: &[Agent]) -> Vec<Agent> {
+/// 받는 쪽 목록 정리: 중복 제거, 입력 순서 유지. 비어 있으면 오류.
+pub fn normalize_recipients(to: &[Agent]) -> Result<Vec<Agent>, String> {
+    if to.is_empty() {
+        return Err("받는 쪽을 적어 주세요. 모두에게는 all을 쓰세요 (--to all)".into());
+    }
     let mut out = Vec::new();
     for a in to {
         if !out.contains(a) {
             out.push(*a);
         }
     }
-    out
+    Ok(out)
+}
+
+/// 기한 문자열을 Unix 초로 바꾼다.
+///
+/// - 숫자만 있으면 Unix 초로 본다: `1797000000`
+/// - 날짜만 있으면 그날 00:00 UTC로 본다: `2026-12-12`
+/// - RFC 3339 형태를 받는다: `2026-12-12T18:00:00Z`, `2026-12-12T18:00:00+09:00`
+pub fn parse_due(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    if let Ok(secs) = s.parse::<u64>() {
+        return Ok(secs);
+    }
+    let err = || format!("기한 형식을 알 수 없습니다: '{s}' (Unix 초, YYYY-MM-DD, RFC 3339 중 하나로 적어 주세요)");
+    let (date, time_off) = match s.split_once('T') {
+        Some((d, t)) => (d, Some(t)),
+        None => (s, None),
+    };
+    let mut di = date.split('-');
+    let (y, m, d): (i64, u32, u32) = match (di.next(), di.next(), di.next()) {
+        (Some(y), Some(m), Some(d)) => (
+            y.parse().map_err(|_| err())?,
+            m.parse().map_err(|_| err())?,
+            d.parse().map_err(|_| err())?,
+        ),
+        _ => return Err(err()),
+    };
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return Err(err());
+    }
+    let mut secs: i64 = days_from_civil(y, m, d) * 86_400;
+    if let Some(t) = time_off {
+        // 시간 부분에서 초 뒤에 오는 Z 또는 +HH:MM / -HH:MM 오프셋을 나눈다.
+        let (time, offset) = if let Some(stripped) = t.strip_suffix(['Z', 'z']) {
+            (stripped, 0i64)
+        } else if let Some(idx) = t.rfind(['+', '-']) {
+            if idx == 0 {
+                return Err(err());
+            }
+            let (time, off) = t.split_at(idx);
+            let sign = if off.starts_with('-') { -1i64 } else { 1i64 };
+            let mut oi = off[1..].split(':');
+            let (oh, om): (i64, i64) = match (oi.next(), oi.next()) {
+                (Some(h), Some(m)) => (
+                    h.parse().map_err(|_| err())?,
+                    m.parse().map_err(|_| err())?,
+                ),
+                _ => return Err(err()),
+            };
+            (time, sign * (oh * 3600 + om * 60))
+        } else {
+            (t, 0i64)
+        };
+        let mut ti = time.split(':');
+        let (hh, mm, ss): (i64, i64, i64) = match (ti.next(), ti.next(), ti.next()) {
+            (Some(h), Some(m), s) => (
+                h.parse().map_err(|_| err())?,
+                m.parse().map_err(|_| err())?,
+                s.map_or(Ok(0), |v| v.parse().map_err(|_| err()))?,
+            ),
+            _ => return Err(err()),
+        };
+        if !(0..24).contains(&hh) || !(0..60).contains(&mm) || !(0..60).contains(&ss) {
+            return Err(err());
+        }
+        secs += hh * 3600 + mm * 60 + ss - offset;
+    }
+    if secs < 0 {
+        return Err(err());
+    }
+    Ok(secs as u64)
+}
+
+/// Howard Hinnant의 days_from_civil 알고리즘 (civil_from_days의 역).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + d as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
 }

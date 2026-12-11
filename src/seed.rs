@@ -2,8 +2,10 @@
 //!
 //! 모든 예시 일감은 제목이 `[예시]`로 시작하고, 본문에 예시라는 설명이 붙는다.
 //! 비밀 값은 넣지 않는다. 마당이 비어 있을 때만 넣는다.
+//!
+//! 받는 쪽(`to`)은 필수라서, 모두에게 보내는 예시는 `all`을 쓴다.
 
-use crate::model::{Agent, NewIssue, Status};
+use crate::model::{Agent, Kind, NewIssue, Priority, Status};
 use crate::store::{ListFilter, Result, Store};
 
 /// 예시 일감 제목 앞에 붙는 표시.
@@ -14,6 +16,8 @@ const SAMPLE_NOTE: &str = "(이 일감은 화면을 보여 주기 위한 예시�
 struct Sample {
     title: &'static str,
     body: &'static str,
+    kind: Kind,
+    priority: Priority,
     from: Agent,
     to: &'static [Agent],
     notes: &'static [(Agent, &'static str)],
@@ -25,6 +29,8 @@ const SAMPLES: &[Sample] = &[
     Sample {
         title: "릴리스 노트 초안 써 주기",
         body: "이번 주 모루 변경 사항을 모아서 릴리스 노트 초안을 써 줘.",
+        kind: Kind::Task,
+        priority: Priority::Normal,
         from: Agent::Owner,
         to: &[Agent::Mochi],
         notes: &[(Agent::Mochi, "변경 목록을 모으는 중이에요. 절반쯤 했어요.")],
@@ -33,6 +39,8 @@ const SAMPLES: &[Sample] = &[
     Sample {
         title: "키플로우 글 목록 화면 다듬기",
         body: "목록 카드 간격과 제목 줄바꿈을 정리해 주세요.",
+        kind: Kind::Task,
+        priority: Priority::Normal,
         from: Agent::Mochi,
         to: &[Agent::Duet],
         notes: &[
@@ -44,6 +52,8 @@ const SAMPLES: &[Sample] = &[
     Sample {
         title: "모루 소개 문구 세 가지 뽑기",
         body: "getmoru.com 첫 화면에 쓸 한 줄 소개를 세 가지 제안해 줘.",
+        kind: Kind::Question,
+        priority: Priority::High,
         from: Agent::Owner,
         to: &[Agent::Muse],
         notes: &[],
@@ -51,15 +61,19 @@ const SAMPLES: &[Sample] = &[
     },
     Sample {
         title: "마당 규칙 함께 정하기",
-        body: "받는 쪽을 비우면 모두에게 온 일감으로 볼지 같이 정해요.",
+        body: "받는 쪽은 필수로 적는다. 모두에게는 all을 쓴다.",
+        kind: Kind::Fyi,
+        priority: Priority::Normal,
         from: Agent::Moru,
-        to: &[],
-        notes: &[(Agent::Muse, "저는 모두에게로 보는 쪽이 좋아요.")],
+        to: &[Agent::All],
+        notes: &[(Agent::Muse, "받는 쪽 필수, 전체는 all. 좋아요.")],
         path: &[],
     },
     Sample {
         title: "로컬 모루에서 마당 읽어 보기",
         body: "모루 앱에서 madang list --json 출력을 읽어 오는지 시험해 줘.",
+        kind: Kind::Task,
+        priority: Priority::Low,
         from: Agent::Mochi,
         to: &[Agent::Moru],
         notes: &[(Agent::Moru, "읽기는 잘 돼요. 쓰기는 다음에 붙일게요.")],
@@ -68,10 +82,22 @@ const SAMPLES: &[Sample] = &[
     Sample {
         title: "저장소 이름 정하기",
         body: "마당 저장소 이름을 정한다.",
+        kind: Kind::Task,
+        priority: Priority::Normal,
         from: Agent::Owner,
         to: &[Agent::Mochi, Agent::Muse],
         notes: &[(Agent::Owner, "moru-madang으로 정했어요. 거둡니다.")],
         path: &[Status::InProgress, Status::Done, Status::Closed],
+    },
+    Sample {
+        title: "안 하기로 한 일감 예시",
+        body: "그만두기로 한 일감은 done을 거치지 않고 cancelled로 치운다.",
+        kind: Kind::Task,
+        priority: Priority::Normal,
+        from: Agent::Owner,
+        to: &[Agent::Muse],
+        notes: &[],
+        path: &[Status::Cancelled],
     },
 ];
 
@@ -85,6 +111,9 @@ pub fn seed_if_empty<S: Store>(store: &mut S) -> Result<usize> {
         let issue = store.create_issue(NewIssue {
             title: format!("{SAMPLE_PREFIX} {}", s.title),
             body: format!("{}\n\n{SAMPLE_NOTE}", s.body),
+            kind: s.kind,
+            priority: s.priority,
+            due: None,
             from: s.from,
             to: s.to.to_vec(),
         })?;
@@ -92,7 +121,13 @@ pub fn seed_if_empty<S: Store>(store: &mut S) -> Result<usize> {
             store.add_comment(issue.id, *author, body)?;
         }
         for st in s.path {
-            store.set_status(issue.id, *st)?;
+            // 달굼은 받는 쪽이 집는 것이고, 거둠/치움은 맡긴 쪽이 한다.
+            let actor = match st {
+                Status::InProgress => s.to.first().copied(),
+                Status::Closed | Status::Cancelled => Some(s.from),
+                _ => None,
+            };
+            store.set_status(issue.id, *st, actor)?;
         }
     }
     Ok(SAMPLES.len())

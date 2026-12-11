@@ -51,8 +51,9 @@ async fn leave_note_and_move_through_the_yard() {
 
     let (s, yard, _) = call(&app, "GET", "/api/yard", None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(yard["stages"].as_array().unwrap().len(), 4);
+    assert_eq!(yard["stages"].as_array().unwrap().len(), 5);
     assert_eq!(yard["stages"][1]["forge_name"], "달굼");
+    assert_eq!(yard["stages"][4]["forge_name"], "치움");
     assert!(yard["issues"].as_array().unwrap().is_empty());
 
     let (s, it, text) = call(&app, "POST", "/api/issues",
@@ -60,9 +61,11 @@ async fn leave_note_and_move_through_the_yard() {
     assert_eq!(s, StatusCode::CREATED, "{text}");
     assert_eq!(it["status"], "open");
     assert_eq!(it["forge_name"], "맡겨짐");
+    assert_eq!(it["kind"], "task");
+    assert_eq!(it["priority"], "normal");
     let id = it["id"].as_u64().unwrap();
     let next: Vec<&str> = it["next"].as_array().unwrap().iter().map(|n| n["status"].as_str().unwrap()).collect();
-    assert_eq!(next, ["in_progress", "done", "closed"]);
+    assert_eq!(next, ["in_progress", "cancelled"]);
 
     let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/notes"),
         Some(json!({"author": "mochi", "body": "집었어요"}))).await;
@@ -70,17 +73,31 @@ async fn leave_note_and_move_through_the_yard() {
     assert_eq!(it["comments"][0]["body"], "집었어요");
 
     // 마당 말로도 상태를 받는다
-    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "달굼"}))).await;
+    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "달굼", "actor": "mochi"}))).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(it["status"], "in_progress");
-    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "done"}))).await;
+    assert_eq!(it["claimed_by"], "mochi");
+    // 읽음 표시
+    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/seen"), Some(json!({"agent": "mochi"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(it["seen_by"].as_array().unwrap().contains(&json!("mochi")));
+    // 결과와 함께 담금질
+    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "done", "result": "재 치움 완료"}))).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(it["forge_name"], "담금질");
+    assert_eq!(it["result"], "재 치움 완료");
 
     // done -> open은 전이 규칙에 없다
     let (s, err, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "open"}))).await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert!(err["error"].as_str().unwrap().contains("바꿀 수 없습니다"));
+
+    // 거두기는 맡긴 쪽 또는 owner만. 받는 쪽은 403이다
+    let (s, _, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "closed", "actor": "mochi"}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "closed", "actor": "owner"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(it["status"], "closed");
 
     let (s, it, _) = call(&app, "GET", &format!("/api/issues/{id}"), None).await;
     assert_eq!(s, StatusCode::OK);
@@ -98,6 +115,10 @@ async fn bad_requests_get_korean_errors() {
     assert!(err["error"].as_str().unwrap().contains("알 수 없는 참여자"));
     let (s, _, _) = call(&app, "POST", "/api/issues", Some(json!({"title": "  ", "from": "owner"}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+    // 받는 쪽이 없으면 만들 수 없다
+    let (s, err, _) = call(&app, "POST", "/api/issues", Some(json!({"title": "받을 사람 없음", "from": "owner", "to": []}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(err["error"].as_str().unwrap().contains("받는 쪽"));
     let (s, _, _) = call(&app, "GET", "/api/issues/99", None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     let (s, _, _) = call(&app, "POST", "/api/issues/99/notes", Some(json!({"author": "owner", "body": "hi"}))).await;
@@ -115,7 +136,7 @@ fn seed_fills_an_empty_yard_once_with_labeled_samples() {
     let all = store.list_issues(&ListFilter::default()).unwrap();
     assert_eq!(all.len(), n);
     assert!(all.iter().all(|i| i.title.starts_with(seed::SAMPLE_PREFIX)));
-    // 네 단계가 모두 채워진다
+    // 다섯 단계가 모두 채워진다
     for st in moru_madang::Status::ALL {
         assert!(all.iter().any(|i| i.status == st), "{st} 비어 있음");
     }

@@ -3,7 +3,7 @@
 
 const SAMPLE = "[예시]";
 const AGENT_COLOR = {
-  mochi: "#f0b98a", muse: "#b893e6", duet: "#6cb6d6", moru: "#d8b04f", owner: "#e2785c",
+  mochi: "#f0b98a", muse: "#b893e6", duet: "#6cb6d6", moru: "#d8b04f", owner: "#e2785c", all: "#9aa1a8",
 };
 
 const STAGE_ART = {
@@ -61,6 +61,16 @@ const STAGE_ART = {
         <rect x="134" y="30" width="18" height="20" rx="3" fill="#8d949b"/>
       </g>
     </svg>`,
+  cancelled: `
+    <svg viewBox="0 0 220 96" aria-hidden="true">
+      <path d="M50 30 h120 l-10 52 h-100 z" fill="#8a7a68"/>
+      <g stroke="#6b5a48" stroke-width="2">
+        <path d="M62 32 l-6 48 M86 32 l-3 48 M110 32 l0 48 M134 32 l3 48 M158 32 l6 48"/>
+        <path d="M54 48 h112 M56 66 h108"/>
+      </g>
+      <path d="M70 30 C70 12 150 12 150 30" stroke="#6b5a48" stroke-width="5" fill="none"/>
+      <path d="M40 20 l12 6 M180 20 l-12 6" stroke="#6b5a48" stroke-width="3" stroke-linecap="round"/>
+    </svg>`,
 };
 
 const state = { yard: null, focus: null, showAllClosed: false, openId: null };
@@ -83,7 +93,8 @@ function avatar(id, size = "") {
 }
 
 function recipients(issue, size = "") {
-  if (!issue.to.length) return `<span class="ava everyone ${size}" title="받는 쪽을 비워 두면 모두에게 온 일감으로 봐요">모두에게</span>`;
+  if (!issue.to.length) return `<span class="ava everyone ${size}" title="받는 쪽이 비어 있는 오래된 일감">받는 쪽 없음</span>`;
+  if (issue.to.includes("all")) return `<span class="ava everyone ${size}" title="모두에게 온 일감">모두에게</span>`;
   return issue.to.map(t => avatar(t, size)).join("");
 }
 
@@ -108,7 +119,12 @@ function when(secs) {
 }
 
 function involves(issue, who) {
-  return issue.from === who || issue.to.length === 0 || issue.to.includes(who);
+  return issue.from === who || issue.to.includes("all") || issue.to.includes(who);
+}
+
+function isOverdue(issue) {
+  return issue.due && issue.status !== "closed" && issue.status !== "cancelled"
+    && Math.floor(Date.now() / 1000) > issue.due;
 }
 
 async function api(path, body) {
@@ -150,11 +166,11 @@ function render() {
 
 function renderFolk() {
   const y = state.yard;
-  const active = y.issues.filter(i => i.status !== "closed");
+  const active = y.issues.filter(i => i.status !== "closed" && i.status !== "cancelled");
   const chips = [`<button class="folk-chip ${state.focus ? "" : "on"}" data-who="">
       <span class="ava everyone">모두</span><span class="folk-meta"><b>마당 전체</b><small>놓인 일감 ${active.length}</small></span></button>`];
   for (const a of y.agents) {
-    const forMe = active.filter(i => i.to.includes(a.id) || i.to.length === 0).length;
+    const forMe = active.filter(i => i.to.includes(a.id) || i.to.includes("all")).length;
     chips.push(`<button class="folk-chip ${state.focus === a.id ? "on" : ""}" data-who="${esc(a.id)}">
       ${avatar(a.id)}<span class="folk-meta"><b>${esc(a.role)}</b><small>받을 일감 ${forMe}</small></span></button>`);
   }
@@ -169,11 +185,15 @@ function card(issue) {
   const last = issue.comments[issue.comments.length - 1];
   const faded = state.focus && !involves(issue, state.focus) ? "faded" : "";
   const tilt = ((issue.id * 37) % 7 - 3) * 0.35;
+  const overdue = isOverdue(issue) ? `<span class="stamp overdue" title="기한이 지났어요">기한 지남</span>` : "";
+  const kind = issue.kind && issue.kind !== "task" ? `<span class="kind-tag">${esc(issue.kind)}</span>` : "";
+  const prio = issue.priority && issue.priority !== "normal" ? `<span class="kind-tag prio-${esc(issue.priority)}">${esc(issue.priority)}</span>` : "";
   return `<button class="tag st-${issue.status} ${faded}" data-id="${issue.id}" style="--tilt:${tilt}deg">
     <span class="nail" aria-hidden="true"></span>
     <div class="tag-top">
       <span class="tag-no">#${issue.id}</span>
       ${t.sample ? `<span class="stamp" title="화면을 보여 주기 위한 예시 일감">예시</span>` : ""}
+      ${overdue}${kind}${prio}
       <span class="tag-time" title="${esc(when(issue.updated_at))}">${ago(issue.updated_at)}</span>
     </div>
     <h3>${esc(t.text)}</h3>
@@ -204,6 +224,7 @@ function renderYard() {
       in_progress: "화덕이 쉬고 있어요.",
       done: "물통에서 식히는 일감이 없어요.",
       closed: "아직 거둔 일감이 없어요.",
+      cancelled: "치운 일감이 없어요.",
     }[s.status];
     html.push(`<section class="station st-${s.status}" aria-label="${esc(s.forge_name)}">
       <div class="station-art">${STAGE_ART[s.status]}</div>
@@ -254,6 +275,14 @@ async function renderDrawer(id, fetchFresh = false) {
         <span class="slip-no">쪽지 #${c.id}</span><time title="${esc(when(c.created_at))}">${ago(c.created_at)}</time></div>
       <p>${esc(c.body)}</p>
     </li>`).join("");
+  const metaExtra = [
+    `<div><dt>종류</dt><dd>${esc(issue.kind || "task")}</dd></div>`,
+    `<div><dt>우선순위</dt><dd>${esc(issue.priority || "normal")}</dd></div>`,
+    issue.due ? `<div><dt>기한</dt><dd>${esc(when(issue.due))}${isOverdue(issue) ? ` <span class="stamp overdue">기한 지남</span>` : ""}</dd></div>` : "",
+    issue.claimed_by ? `<div><dt>담당자</dt><dd>${avatar(issue.claimed_by)} <span>${esc(agent(issue.claimed_by).role)}</span></dd></div>` : "",
+    issue.result ? `<div><dt>결과</dt><dd>${esc(issue.result)}</dd></div>` : (issue.status === "done" ? `<div><dt>결과</dt><dd>(없음)</dd></div>` : ""),
+    issue.seen_by && issue.seen_by.length ? `<div><dt>읽은 쪽</dt><dd class="ava-row">${issue.seen_by.map(s => avatar(s, "sm")).join("")}</dd></div>` : "",
+  ].join("");
   $("#drawer-body").innerHTML = `
     <div class="drawer-top st-${issue.status}">
       <button class="close-x" id="drawer-close" aria-label="닫기">×</button>
@@ -266,6 +295,7 @@ async function renderDrawer(id, fetchFresh = false) {
       <dl class="meta">
         <div><dt>맡긴 쪽</dt><dd>${avatar(issue.from)} <span>${esc(agent(issue.from).role)}</span></dd></div>
         <div><dt>받는 쪽</dt><dd class="ava-row">${recipients(issue)}</dd></div>
+        ${metaExtra}
         <div><dt>맡긴 때</dt><dd>${esc(when(issue.created_at))}</dd></div>
         <div><dt>마지막 손질</dt><dd>${esc(when(issue.updated_at))}</dd></div>
       </dl>
@@ -273,6 +303,9 @@ async function renderDrawer(id, fetchFresh = false) {
       <div class="labels">${issue.labels.map(l => `<code>${esc(l)}</code>`).join("")}<small>GitHub 이슈로 옮길 때 쓸 라벨</small></div>
 
       <h3 class="sec">다음 단계로 옮기기</h3>
+      <div class="note-row"><label for="move-actor">옮기는 쪽</label>
+        <select id="move-actor">${state.yard.agents.map(a => `<option value="${esc(a.id)}" ${a.id === "owner" ? "selected" : ""}>${esc(a.name)} (${esc(a.role)})</option>`).join("")}</select>
+        <small>거두기·치우기는 맡긴 쪽 또는 주인만 할 수 있어요</small></div>
       <div class="next">${issue.next.map(n => `<button class="move-btn to-${n.status}" data-status="${n.status}">
         ${esc(n.action)}<small>${esc(n.forge_name)}</small></button>`).join("")}</div>
 
@@ -294,7 +327,9 @@ function openLeave() {
   const y = state.yard;
   $("#leave-from").innerHTML = y.agents.map(a => `<label class="pick-chip">
       <input type="radio" name="from" value="${esc(a.id)}" ${a.id === "owner" ? "checked" : ""}>${avatar(a.id, "sm")}<span>${esc(a.role)}</span></label>`).join("");
-  $("#leave-to").innerHTML = y.agents.map(a => `<label class="pick-chip">
+  $("#leave-to").innerHTML = `<label class="pick-chip">
+      <input type="checkbox" name="to" value="all"><span class="ava everyone sm" title="모두에게">모두</span><span>모두에게</span></label>`
+    + y.agents.map(a => `<label class="pick-chip">
       <input type="checkbox" name="to" value="${esc(a.id)}">${avatar(a.id, "sm")}<span>${esc(a.role)}</span></label>`).join("");
   $("#leave-form").reset();
   $("#leave-dialog").showModal();
@@ -314,7 +349,13 @@ document.addEventListener("click", async e => {
   if (move && state.openId != null) {
     move.disabled = true;
     try {
-      const it = await api(`/api/issues/${state.openId}/status`, { status: move.dataset.status });
+      const actor = $("#move-actor") ? $("#move-actor").value : undefined;
+      const body = { status: move.dataset.status, actor };
+      if (move.dataset.status === "done") {
+        const result = window.prompt("담금질할 때 남길 결과(요약 + 링크)를 적어 주세요. 비워 두면 결과 없이 올립니다.");
+        if (result) body.result = result;
+      }
+      const it = await api(`/api/issues/${state.openId}/status`, body);
       toast(`#${it.id} 일감을 ${it.forge_name} 자리로 옮겼어요`);
       await load();
     } catch (err) { toast(err.message, "err"); move.disabled = false; }
@@ -335,9 +376,14 @@ document.addEventListener("submit", async e => {
   if (e.target.id === "leave-form") {
     e.preventDefault();
     const f = new FormData(e.target);
+    const to = f.getAll("to");
+    if (!to.length) { toast("받는 쪽을 골라 주세요. 모두에게는 '모두에게'를 고르세요.", "err"); return; }
     try {
+      const dueRaw = f.get("due");
       const it = await api("/api/issues", {
-        title: f.get("title"), body: f.get("body") || "", from: f.get("from"), to: f.getAll("to"),
+        title: f.get("title"), body: f.get("body") || "", from: f.get("from"), to,
+        kind: f.get("kind") || "task", priority: f.get("priority") || "normal",
+        due: dueRaw ? new Date(dueRaw).toISOString() : undefined,
       });
       $("#leave-dialog").close();
       toast(`#${it.id} 일감을 마당 선반에 놓았어요`);

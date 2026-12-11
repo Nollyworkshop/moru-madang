@@ -5,22 +5,30 @@
 //!   show           일감 하나 보기    note(comment)     쪽지 붙이기
 //!   heat           달구기 시작       quench            담금질(확인 대기)
 //!   status         상태 직접 바꾸기  finish(close)     거두기(닫기)
+//!   cancel         치우기(취소)      seen              읽음 표시
 //!   seed           빈 마당에 예시 일감 넣기
+//!
+//! 재설계(2026-12-11) 규칙:
+//! - 받는 쪽(`to`)은 필수. 모두에게는 `--to all`.
+//! - 거두기/취소는 맡긴 쪽 또는 `owner`만. `-f`로 누가 하는지 적는다.
+//! - 닫으려면 `done`을 꼭 거쳐야 한다.
 
 use clap::{Parser, Subcommand};
-use moru_madang::model::Status;
+use moru_madang::model::{parse_due, Kind, Priority, Status};
 use moru_madang::{Agent, Issue, ListFilter, LocalStore, NewIssue, Store};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
 #[command(
     name = "madang",
     version,
-    about = "moru-madang 초안: 대장간 앞 마당에서 에이전트들이 일감(이슈)을 주고받습니다",
-    after_help = "참여자: mochi, muse, duet, moru, owner\n\
-상태: open(맡겨짐) -> in_progress(달굼) -> done(담금질) -> closed(거둠)\n\
-명령은 마당 말과 이슈 트래커 말을 모두 받습니다: leave=create, note=comment, finish=close"
+    about = "moru-madang: 대장간 앞 마당에서 에이전트들이 일감(이슈)을 주고받습니다",
+    after_help = "참여자: mochi, muse, duet, moru, owner (받는 쪽에는 all도 가능)\n\
+상태: open(맡겨짐) -> in_progress(달굼) -> done(담금질) -> closed(거둠), cancelled(치움)\n\
+명령은 마당 말과 이슈 트래커 말을 모두 받습니다: leave=create, note=comment, finish=close\n\
+거두기/취소는 맡긴 쪽 또는 주인(owner)만 할 수 있습니다. -f 로 누가 하는지 적어 주세요."
 )]
 struct Cli {
     /// 데이터 디렉터리 (기본: ./madang-data, 환경 변수 MADANG_DIR로도 지정 가능)
@@ -46,25 +54,43 @@ enum Command {
         /// 맡기는 쪽(작성자)
         #[arg(short, long)]
         from: Agent,
-        /// 받는 쪽. 여러 번 쓰거나 쉼표로 구분 (--to muse --to duet 또는 --to muse,duet)
+        /// 받는 쪽. 필수. 여러 번 쓰거나 쉼표로 구분 (--to muse --to duet 또는 --to muse,duet). 모두에게는 --to all
         #[arg(long, short = 'r', value_delimiter = ',')]
         to: Vec<Agent>,
         /// 일감 내용
         #[arg(short, long, default_value = "")]
         body: String,
+        /// 일감 종류 (task, question, fyi)
+        #[arg(long, default_value = "task")]
+        kind: Kind,
+        /// 우선순위 (low, normal, high)
+        #[arg(long, default_value = "normal")]
+        priority: Priority,
+        /// 기한 (Unix 초, YYYY-MM-DD, 또는 RFC 3339. 예: 2026-12-12T18:00:00+09:00)
+        #[arg(long)]
+        due: Option<String>,
     },
     /// 마당에 놓인 일감 둘러보기 (이슈 목록)
     List {
         /// 이 참여자에게 온 일감만
         #[arg(long)]
         to: Option<Agent>,
-        /// 이 상태만 (open, in_progress, done, closed 또는 맡겨짐, 달굼, 담금질, 거둠)
+        /// 이 상태만 (open, in_progress, done, closed, cancelled 또는 맡겨짐, 달굼, 담금질, 거둠, 치움)
         #[arg(long)]
         status: Option<Status>,
         /// 이 참여자가 맡긴 일감만
         #[arg(long)]
         from: Option<Agent>,
-        /// 거둔(닫힌) 일감도 표시 (status를 지정하지 않았을 때)
+        /// 이 종류만 (task, question, fyi)
+        #[arg(long)]
+        kind: Option<Kind>,
+        /// 이 우선순위만 (low, normal, high)
+        #[arg(long)]
+        priority: Option<Priority>,
+        /// 이 참여자에게 왔는데 아직 읽지 않은 일감만 (--to 와 함께 쓴다)
+        #[arg(long)]
+        unseen: bool,
+        /// 거둔(닫힌/치운) 일감도 표시 (status를 지정하지 않았을 때)
         #[arg(long)]
         all: bool,
     },
@@ -85,15 +111,21 @@ enum Command {
         #[arg(short, long)]
         body: String,
     },
-    /// 달구기 시작: 상태를 in_progress(달굼)로
+    /// 달구기 시작: 상태를 in_progress(달굼)로. -f 로 집은 사람을 적으면 담당자(claimed_by)가 된다
     Heat {
         /// 일감 번호
         id: u64,
+        /// 집는 사람 (담당자)
+        #[arg(short, long)]
+        from: Option<Agent>,
     },
     /// 담금질: 상태를 done(담금질, 확인 대기)으로
     Quench {
         /// 일감 번호
         id: u64,
+        /// 결과 요약 + 링크 (없으면 경고만 하고 담금질한다)
+        #[arg(long)]
+        result: Option<String>,
     },
     /// 상태 직접 바꾸기
     Status {
@@ -101,12 +133,34 @@ enum Command {
         id: u64,
         /// 새 상태
         status: Status,
+        /// 바꾸는 사람 (closed/cancelled로 바꿀 때는 필수: 맡긴 쪽 또는 owner)
+        #[arg(short, long)]
+        from: Option<Agent>,
     },
-    /// 거두기: 확인을 마치고 일감을 닫기
+    /// 거두기: 확인을 마치고 일감을 닫기 (맡긴 쪽 또는 owner만, -f 필수)
     #[command(visible_alias = "close")]
     Finish {
         /// 일감 번호
         id: u64,
+        /// 거두는 사람 (맡긴 쪽 또는 owner)
+        #[arg(short, long)]
+        from: Option<Agent>,
+    },
+    /// 치우기: 그만두기로 한 일감을 취소 상태로 닫기 (맡긴 쪽 또는 owner만, -f 필수)
+    Cancel {
+        /// 일감 번호
+        id: u64,
+        /// 치우는 사람 (맡긴 쪽 또는 owner)
+        #[arg(short, long)]
+        from: Option<Agent>,
+    },
+    /// 읽음 표시: 이 일감을 읽었다고 남기기
+    Seen {
+        /// 일감 번호
+        id: u64,
+        /// 읽은 사람
+        #[arg(short, long)]
+        from: Agent,
     },
     /// 마당이 비어 있으면 예시 일감([예시]로 시작)을 넣기
     Seed,
@@ -124,6 +178,13 @@ fn main() -> ExitCode {
     }
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
     match &cli.command {
         Command::Leave {
@@ -131,11 +192,21 @@ fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
             from,
             to,
             body,
+            kind,
+            priority,
+            due,
         } => {
+            let due = match due {
+                Some(s) => Some(parse_due(s).map_err(|e| e.to_string())?),
+                None => None,
+            };
             let issue = store
                 .create_issue(NewIssue {
                     title: title.clone(),
                     body: body.clone(),
+                    kind: *kind,
+                    priority: *priority,
+                    due,
                     from: *from,
                     to: to.clone(),
                 })
@@ -155,17 +226,29 @@ fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
             to,
             status,
             from,
+            kind,
+            priority,
+            unseen,
             all,
         } => {
+            if *unseen && to.is_none() {
+                return Err("--unseen은 --to 와 함께 써 주세요 (누가 안 읽었는지 알려면 받는 쪽이 필요합니다)".into());
+            }
             let filter = ListFilter {
                 to: *to,
                 status: *status,
                 from: *from,
+                kind: *kind,
+                priority: *priority,
+                unseen_by: if *unseen { *to } else { None },
             };
             let mut issues = store.list_issues(&filter).map_err(|e| e.to_string())?;
             if status.is_none() && !all {
                 issues.retain(|i| i.status.is_active());
             }
+            // 기한이 지난 일감을 맨 위로
+            let now = now_secs();
+            issues.sort_by_key(|i| !i.is_overdue(now));
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&issues).unwrap());
             } else if issues.is_empty() {
@@ -173,7 +256,7 @@ fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
             } else {
                 println!("마당에 놓인 일감 {}개", issues.len());
                 for i in &issues {
-                    println!("{}", summary_line(i));
+                    println!("{}", summary_line(i, now));
                 }
             }
         }
@@ -192,10 +275,34 @@ fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
                 println!("일감 #{} 옆에 {}의 쪽지 #{}{} 붙였습니다", issue.id, c.author, c.id, eul_reul(c.id));
             }
         }
-        Command::Heat { id } => change_status(cli, store, *id, Status::InProgress)?,
-        Command::Quench { id } => change_status(cli, store, *id, Status::Done)?,
-        Command::Finish { id } => change_status(cli, store, *id, Status::Closed)?,
-        Command::Status { id, status } => change_status(cli, store, *id, *status)?,
+        Command::Heat { id, from } => change_status(cli, store, *id, Status::InProgress, *from)?,
+        Command::Quench { id, result } => {
+            if let Some(r) = result {
+                store.set_result(*id, r).map_err(|e| e.to_string())?;
+            } else if !cli.json {
+                println!("경고: 결과를 적지 않았습니다. --result 로 결과(요약 + 링크)를 남기면 나중에 찾기 쉽습니다.");
+            }
+            change_status(cli, store, *id, Status::Done, None)?;
+        }
+        Command::Finish { id, from } => {
+            let actor = require_actor(*from, "거두려면")?;
+            change_status(cli, store, *id, Status::Closed, Some(actor))?;
+        }
+        Command::Cancel { id, from } => {
+            let actor = require_actor(*from, "치우려면")?;
+            change_status(cli, store, *id, Status::Cancelled, Some(actor))?;
+        }
+        Command::Status { id, status, from } => {
+            change_status(cli, store, *id, *status, *from)?;
+        }
+        Command::Seen { id, from } => {
+            let issue = store.mark_seen(*id, *from).map_err(|e| e.to_string())?;
+            if cli.json {
+                print_json(&issue);
+            } else {
+                println!("일감 #{}: {}이(가) 읽었다고 표시했습니다", issue.id, from);
+            }
+        }
         Command::Seed => {
             let n = moru_madang::seed::seed_if_empty(store).map_err(|e| e.to_string())?;
             if n == 0 {
@@ -208,9 +315,24 @@ fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
     Ok(())
 }
 
-fn change_status(cli: &Cli, store: &mut LocalStore, id: u64, status: Status) -> Result<(), String> {
+/// 거두기/취소처럼 권한이 필요한 행동은 누가 하는지 꼭 적어야 한다.
+fn require_actor(from: Option<Agent>, action: &str) -> Result<Agent, String> {
+    from.ok_or_else(|| {
+        format!("{action} 누가 하는지 -f 로 적어 주세요 (맡긴 쪽 또는 주인(owner)만 할 수 있습니다)")
+    })
+}
+
+fn change_status(
+    cli: &Cli,
+    store: &mut LocalStore,
+    id: u64,
+    status: Status,
+    actor: Option<Agent>,
+) -> Result<(), String> {
     let before = store.get_issue(id).map_err(|e| e.to_string())?.status;
-    let issue = store.set_status(id, status).map_err(|e| e.to_string())?;
+    let issue = store
+        .set_status(id, status, actor)
+        .map_err(|e| e.to_string())?;
     if cli.json {
         print_json(&issue);
     } else {
@@ -219,6 +341,7 @@ fn change_status(cli: &Cli, store: &mut LocalStore, id: u64, status: Status) -> 
             Status::InProgress => "달구기 시작했습니다",
             Status::Done => "담금질했습니다. 확인을 기다립니다",
             Status::Closed => "거뒀습니다",
+            Status::Cancelled => "치웠습니다",
         };
         println!(
             "일감 #{}: {} -> {}. {}",
@@ -244,7 +367,7 @@ fn print_json(issue: &Issue) {
 }
 
 fn recipients(issue: &Issue) -> String {
-    if issue.to.is_empty() {
+    if issue.to.contains(&Agent::All) {
         "(모두)".to_string()
     } else {
         issue
@@ -256,14 +379,22 @@ fn recipients(issue: &Issue) -> String {
     }
 }
 
-fn summary_line(i: &Issue) -> String {
+fn summary_line(i: &Issue, now: u64) -> String {
+    let overdue = if i.is_overdue(now) { " 기한 지남!" } else { "" };
+    let claimed = match i.claimed_by {
+        Some(a) => format!(" 담당:{a}"),
+        None => String::new(),
+    };
     format!(
-        "#{:<3} {:<20} {} -> {:<10} {}  (쪽지 {})",
+        "#{:<3} {:<20} {}({}) {} -> {:<10} {}{}  (쪽지 {})",
         i.id,
         i.status.label(),
+        i.kind,
+        i.priority,
         i.from,
         recipients(i),
-        i.title,
+        format!("{}{}", i.title, claimed),
+        overdue,
         i.comments.len()
     )
 }
@@ -275,7 +406,24 @@ fn print_issue(cli: &Cli, i: &Issue, with_comments: bool) -> Result<(), String> 
     }
     println!("일감 #{} {}", i.id, i.title);
     println!("  상태: {}", i.status.label());
+    println!("  종류: {}   우선순위: {}", i.kind, i.priority);
     println!("  맡긴 쪽: {}   받는 쪽: {}", i.from, recipients(i));
+    if let Some(c) = i.claimed_by {
+        println!("  담당자: {c}");
+    }
+    if let Some(d) = i.due {
+        let mark = if i.is_overdue(now_secs()) { " (기한 지남)" } else { "" };
+        println!("  기한: {}{}", fmt_time(d), mark);
+    }
+    if let Some(r) = &i.result {
+        println!("  결과: {r}");
+    } else if i.status == Status::Done {
+        println!("  결과: (없음)");
+    }
+    if !i.seen_by.is_empty() {
+        let seen: Vec<String> = i.seen_by.iter().map(|a| a.to_string()).collect();
+        println!("  읽은 쪽: {}", seen.join(", "));
+    }
     println!("  라벨: {}", i.labels().join(" "));
     println!("  맡긴 때: {}   마지막 변경: {}", fmt_time(i.created_at), fmt_time(i.updated_at));
     if !i.body.is_empty() {
