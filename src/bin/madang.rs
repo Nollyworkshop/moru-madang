@@ -5,6 +5,7 @@
 //!   show           일감 하나 보기    note(comment)     쪽지 붙이기
 //!   heat           달구기 시작       quench            담금질(확인 대기)
 //!   status         상태 직접 바꾸기  finish(close)     거두기(닫기)
+//!   seed           빈 마당에 예시 일감 넣기
 
 use clap::{Parser, Subcommand};
 use moru_madang::model::Status;
@@ -107,6 +108,8 @@ enum Command {
         /// 일감 번호
         id: u64,
     },
+    /// 마당이 비어 있으면 예시 일감([예시]로 시작)을 넣기
+    Seed,
 }
 
 fn main() -> ExitCode {
@@ -193,6 +196,14 @@ fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
         Command::Quench { id } => change_status(cli, store, *id, Status::Done)?,
         Command::Finish { id } => change_status(cli, store, *id, Status::Closed)?,
         Command::Status { id, status } => change_status(cli, store, *id, *status)?,
+        Command::Seed => {
+            let n = moru_madang::seed::seed_if_empty(store).map_err(|e| e.to_string())?;
+            if n == 0 {
+                println!("마당에 이미 일감이 있어서 예시 일감을 넣지 않았습니다");
+            } else {
+                println!("예시 일감 {n}개를 마당에 놓았습니다 (제목이 [예시]로 시작합니다)");
+            }
+        }
     }
     Ok(())
 }

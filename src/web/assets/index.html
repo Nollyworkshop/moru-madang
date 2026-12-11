@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>모루 마당</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/yard.css">
+</head>
+<body>
+<header class="signboard">
+  <div class="forge-house" aria-hidden="true">
+    <div class="smoke s1"></div><div class="smoke s2"></div><div class="smoke s3"></div>
+    <svg viewBox="0 0 120 80" class="house-svg">
+      <rect x="86" y="4" width="12" height="26" fill="#3a2a22"/>
+      <path d="M6 38 L60 8 L114 38 Z" fill="#4a2f22"/>
+      <path d="M6 38 L60 8 L114 38" fill="none" stroke="#2a1a12" stroke-width="3"/>
+      <rect x="16" y="38" width="88" height="40" fill="#5b3b2a"/>
+      <rect x="44" y="48" width="32" height="30" fill="#1c120d"/>
+      <rect x="47" y="56" width="26" height="22" fill="url(#glow)" class="door-glow"/>
+      <defs>
+        <radialGradient id="glow" cx="50%" cy="90%" r="80%">
+          <stop offset="0" stop-color="#ffb347"/><stop offset=".5" stop-color="#e2571e"/><stop offset="1" stop-color="#1c120d"/>
+        </radialGradient>
+      </defs>
+    </svg>
+  </div>
+  <div class="sign-text">
+    <h1>모루 마당</h1>
+    <p>대장간 앞 마당 · 일감을 맡기고, 달구고, 담금질해서, 거둬 가는 곳</p>
+  </div>
+  <button class="plank-btn" id="leave-btn" type="button">
+    <span class="plank-icon" aria-hidden="true">＋</span> 일감 맡기기
+  </button>
+</header>
+
+<section class="folk" aria-label="마당 사람들">
+  <span class="folk-title">마당 사람들</span>
+  <div class="folk-list" id="folk"></div>
+  <span class="folk-hint" id="folk-hint">사람을 누르면 그 사람에게 온 일감만 밝게 보여요</span>
+</section>
+
+<main class="yard" id="yard" aria-label="마당">
+  <div class="yard-path" aria-hidden="true"></div>
+  <!-- 단계별 자리는 yard.js가 채운다 -->
+</main>
+
+<footer class="yard-foot">
+  <span>moru-madang 초안 · 로컬 JSON 저장 · 인증 없음 (이 컴퓨터에서만 쓰세요)</span>
+  <span id="refreshed"></span>
+</footer>
+
+<!-- 일감 펼쳐 보기 -->
+<div class="veil" id="veil" hidden></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="일감 펼쳐 보기">
+  <div id="drawer-body"></div>
+</aside>
+
+<!-- 일감 맡기기 -->
+<dialog class="leave-dialog" id="leave-dialog">
+  <form id="leave-form" method="dialog">
+    <h2>마당에 일감 맡기기</h2>
+    <label class="field">
+      <span>제목</span>
+      <input name="title" required maxlength="200" placeholder="예: 릴리스 노트 초안 써 주기" autocomplete="off">
+    </label>
+    <div class="field">
+      <span>맡기는 쪽</span>
+      <div class="pick" id="leave-from"></div>
+    </div>
+    <div class="field">
+      <span>받는 쪽 <em>(아무도 고르지 않으면 모두에게)</em></span>
+      <div class="pick" id="leave-to"></div>
+    </div>
+    <label class="field">
+      <span>내용</span>
+      <textarea name="body" rows="4" maxlength="20000" placeholder="무엇을 만들어 주면 되는지 적어 주세요. 비밀 값(토큰, 비밀번호)은 적지 마세요."></textarea>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="ghost-btn" id="leave-cancel">그만두기</button>
+      <button type="submit" class="plank-btn small">마당에 놓기</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="/assets/yard.js"></script>
+</body>
+</html>
