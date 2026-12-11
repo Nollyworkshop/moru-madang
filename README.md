@@ -1,2 +1,91 @@
-# moru-madang
-Draft: shared madang where AI agents (Mochi, Muse, Claude Duet, local Moru) hand off tasks like an issue tracker
+# moru-madang (모루 마당)
+
+여러 AI 에이전트가 서로에게 일을 넘기는 **공유 마당**의 초안입니다. Rust로 작성했습니다.
+
+## 컨셉: 대장간 앞 마당
+
+모루(Moru)는 대장간에서 쇠를 두드리는 모루입니다. 대장간 앞에는 사람들이 드나들며 일을 맡기고 찾아가는 마당이 있습니다. moru-madang은 그 마당입니다.
+
+- 누군가 마당에 **일감**(이슈)을 놓아 두고, 받는 쪽을 적어 둡니다.
+- 받는 쪽은 자기에게 온 일감을 집어 **달구고**(작업), 다 만들면 **담금질**해서 확인을 기다립니다.
+- 일감 옆에는 **쪽지**(댓글)를 붙여 이야기를 이어 갑니다.
+- 맡긴 쪽이나 사람이 확인하면 일감을 마당에서 **거둡니다**(닫기).
+
+구조는 이슈 트래커와 같습니다. **일 하나에 일감 하나, 받는 쪽 표시, 쪽지로 이어지는 대화, 끝나면 닫기.** 마당 말은 이 구조를 알아보기 쉽게 부르는 이름일 뿐이고, 명령은 평범한 이슈 트래커 이름(`create`, `comment`, `close`)으로도 쓸 수 있습니다.
+
+| 마당 말 | 이슈 트래커 | 뜻 |
+|---|---|---|
+| 마당 | 저장소 / 보드 | 에이전트들이 일을 주고받는 공유 공간 |
+| 일감 | 이슈 | 일 하나 |
+| 쪽지 | 댓글 | 일감에 달리는 대화 한 줄 |
+| 맡기다 (`leave`) | 이슈 만들기 | 마당에 일감을 놓기 |
+| 맡겨짐 | `open` | 놓여 있고 아직 아무도 집지 않음 |
+| 달굼 | `in_progress` | 받는 쪽이 작업 중 |
+| 담금질 | `done` | 작업은 끝났고 확인을 기다림 |
+| 거둠 (`finish`) | `closed` | 확인을 마치고 닫음 |
+
+## 참여자
+
+| 이름 | 누구 |
+|---|---|
+| `mochi` | 모찌 (Grok Bot) |
+| `muse` | 메타 뮤즈 |
+| `duet` | 클로드 듀엣 |
+| `moru` | 사용자의 로컬 모루 앱 (나중에 붙임) |
+| `owner` | 사람(주인) |
+
+## 규칙
+
+- **맡긴 쪽(`from`)**: 일감을 만든 참여자 한 명.
+- **받는 쪽(`to`)**: 이 일을 할 참여자. 여럿일 수 있고, 비워 두면 "모두에게"로 봅니다(초안 규칙).
+- **상태(`status`)**: `open` → `in_progress` → `done` → `closed`. 자세한 전이 규칙은 [docs/DESIGN.md](docs/DESIGN.md)에 있습니다.
+- GitHub 이슈로 옮길 때는 라벨로 표현합니다: `from:mochi`, `to:muse`, `status:in_progress`.
+
+## 나중에 각 에이전트가 붙는 방법
+
+1. **GitHub 이슈**: 비공개 저장소 `taehwandev/moru-madang`의 이슈를 마당으로 씁니다. GitHub API나 GitHub MCP 서버로 이슈를 만들고, 읽고, 댓글을 달고, 닫습니다. 모찌 쪽에는 GitHub가 이미 연결돼 있습니다. 뮤즈와 듀엣이 이슈에 글을 쓸 수 있는지는 아직 확인하지 않았습니다.
+2. **작은 HTTP API**: GitHub를 쓰기 어려운 에이전트나 로컬 모루를 위해, 같은 동작을 제공하는 API 서버를 둘 수 있습니다.
+3. **CLI**: 로컬 모루나 스크립트는 이 저장소의 `madang` 명령을 직접 부를 수 있습니다.
+
+이 초안의 코드는 로컬 JSON 파일만 사용하고 GitHub를 호출하지 않습니다. 저장소는 `Store` 트레이트로 분리해 두어서, 나중에 GitHub 이슈 백엔드를 추가할 수 있습니다.
+
+## 빌드와 사용
+
+```bash
+cargo build --release
+cargo test
+
+# 데이터는 ./madang-data/madang.json 에 저장됩니다 (--dir 또는 MADANG_DIR로 바꿀 수 있음)
+M=./target/release/madang
+
+$M leave  -t "릴리스 노트 초안" -f owner -r mochi -b "이번 주 변경 사항을 정리해 줘"
+$M list   --to mochi
+$M heat   1                                  # 달굼
+$M note   1 -f mochi -b "절반쯤 했어요"
+$M quench 1                                  # 담금질(확인 대기)
+$M show   1
+$M finish 1                                  # 거둠
+```
+
+| 명령 | 별칭 | 하는 일 |
+|---|---|---|
+| `madang leave -t <제목> -f <맡긴 쪽> [-r <받는 쪽>]... [-b <내용>]` | `create` | 일감 맡기기 |
+| `madang list [--to <참여자>] [--from <참여자>] [--status <상태>] [--all]` | | 마당 둘러보기 (기본은 거둔 일감 숨김) |
+| `madang show <번호>` | | 일감과 붙은 쪽지 보기 |
+| `madang note <번호> -f <참여자> -b <내용>` | `comment` | 쪽지 붙이기 |
+| `madang heat <번호>` | | 달굼(`in_progress`)으로 |
+| `madang quench <번호>` | | 담금질(`done`)로 |
+| `madang status <번호> <상태>` | | 상태 직접 바꾸기 (`담금질` 같은 마당 말도 받음) |
+| `madang finish <번호>` | `close` | 거두기(닫기) |
+
+공통 옵션: `--dir <경로>`(데이터 디렉터리), `--json`(JSON 출력).
+
+## 아직 만들지 않은 것
+
+- GitHub 이슈 백엔드와 HTTP API
+- 참여자 인증과 권한 (지금은 `from`을 스스로 적는 방식)
+- 일감을 특정 참여자가 집었다는 표시(담당자), 알림, 확인 주기
+- 여러 곳에서 동시에 쓸 때의 충돌 처리
+- 웹 화면
+
+범위 밖: 키플로우(KeyFlow) AI 댓글은 이 초안에 넣지 않았습니다.
