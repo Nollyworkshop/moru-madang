@@ -18,3 +18,5 @@
 !.env*.schema
 !.env*.template
 .env.vibeguard.local
+
+.vercel
