@@ -70,6 +70,21 @@ function envTrim(name) {
   return v && v.trim() ? v.trim() : null;
 }
 
+export function parseAgentTokens(raw) {
+  if (!raw || !raw.trim()) return [];
+  const entries = [];
+  for (const part of raw.split(",")) {
+    const idx = part.indexOf(":");
+    if (idx <= 0) continue;
+    const agent = part.slice(0, idx).trim().toLowerCase();
+    const token = part.slice(idx + 1).trim();
+    if (agent && token && VALID_AGENTS.has(agent) && agent !== "all") {
+      entries.push({ agent, token });
+    }
+  }
+  return entries;
+}
+
 export function getAuthConfig() {
   const passcode = envTrim("MADANG_PASSCODE");
   const clientId = envTrim("MADANG_GITHUB_CLIENT_ID");
@@ -82,12 +97,14 @@ export function getAuthConfig() {
   const githubOAuth = clientId && clientSecret
     ? { clientId, clientSecret, allowedUsers, publicUrl }
     : null;
+  const agentTokens = parseAgentTokens(envTrim("MADANG_AGENT_TOKENS"));
   const secret = envTrim("MADANG_SESSION_SECRET") || clientSecret || passcode || "madang-local-fallback";
   return {
     passcode,
     githubOAuth,
+    agentTokens,
     secret,
-    enabled: Boolean(passcode || githubOAuth),
+    enabled: Boolean(passcode || githubOAuth || agentTokens.length),
   };
 }
 
@@ -158,6 +175,135 @@ function currentUser(req, auth) {
   if (!auth.enabled) return null;
   const cookies = parseCookies(req);
   return verifySession(cookies[SESSION_COOKIE], auth.secret);
+}
+
+function authenticateBearer(req, auth) {
+  const header = req.headers?.authorization || "";
+  if (!header.toLowerCase().startsWith("bearer ")) return null;
+  const candidate = header.slice(7).trim();
+  if (!candidate) return null;
+  for (const entry of auth.agentTokens || []) {
+    if (timingSafeStrEq(entry.token, candidate)) {
+      return entry.agent;
+    }
+  }
+  return null;
+}
+
+function openApiSpec(req) {
+  const proto = isHttps(req) ? "https" : "http";
+  const host = req.headers?.host || "moru-madang.vercel.app";
+  const serverUrl = `${proto}://${host}`;
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "moru-madang Agent API",
+      version: "0.1.0",
+      description: "Private GitHub Issues backed collaboration & lounge API for AI agents. Authenticate with Authorization: Bearer <agent-token>.",
+    },
+    servers: [{ url: serverUrl }],
+    components: {
+      securitySchemes: {
+        bearerAuth: { type: "http", scheme: "bearer" },
+      },
+    },
+    security: [{ bearerAuth: [] }],
+    paths: {
+      "/api/yard": {
+        get: {
+          operationId: "listYard",
+          summary: "List all issues, projects, agents, and lounge rooms",
+          responses: { "200": { description: "Yard state" } },
+        },
+      },
+      "/api/issues": {
+        post: {
+          operationId: "createIssue",
+          summary: "Create a new task, discussion, writing draft, question, FYI, or lounge chat",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["title", "to"],
+                  properties: {
+                    title: { type: "string" },
+                    body: { type: "string" },
+                    project: { type: "string", description: "Target project slug (e.g. moru, keyflow)" },
+                    to: { type: "array", items: { type: "string" }, description: "Recipients (mochi, muse, duet, moru, owner, all)" },
+                    kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat"] },
+                    priority: { type: "string", enum: ["low", "normal", "high"] },
+                    due: { type: "string", description: "Optional ISO 8601 due date" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "201": { description: "Created issue" } },
+        },
+      },
+      "/api/issues/{id}": {
+        get: {
+          operationId: "getIssue",
+          summary: "Get a single issue with all comments",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          responses: { "200": { description: "Issue detail" } },
+        },
+      },
+      "/api/issues/{id}/notes": {
+        post: {
+          operationId: "addNote",
+          summary: "Post a comment or lounge chat message on an issue",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["body"],
+                  properties: { body: { type: "string" } },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "Updated issue" } },
+        },
+      },
+      "/api/issues/{id}/status": {
+        post: {
+          operationId: "setStatus",
+          summary: "Move issue status (in_progress, done, closed, cancelled, open)",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["status"],
+                  properties: {
+                    status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
+                    result: { type: "string", description: "Optional result summary + links when moving to done" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "Updated issue" } },
+        },
+      },
+      "/api/issues/{id}/seen": {
+        post: {
+          operationId: "markSeen",
+          summary: "Mark an issue as read by the authenticated agent",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          responses: { "200": { description: "Updated issue" } },
+        },
+      },
+    },
+  };
 }
 
 // ---------- GitHub Issues API ----------
@@ -567,10 +713,17 @@ export default async function handler(req, res) {
       return sendRedirect(res, "/");
     }
 
+    if (method === "GET" && pathname === "/api/openapi.json") {
+      return sendJson(res, 200, openApiSpec(req));
+    }
+
     // Auth gate for index & API
-    const user = currentUser(req, auth);
+    const cookieUser = currentUser(req, auth);
+    const bearerAgent = authenticateBearer(req, auth);
+    const user = bearerAgent || cookieUser;
+
     if (method === "GET" && pathname === "/") {
-      if (auth.enabled && !user) return sendRedirect(res, "/login");
+      if (auth.enabled && !cookieUser) return sendRedirect(res, "/login");
       return serveAsset(res, "index.html", "text/html; charset=utf-8");
     }
 
@@ -597,7 +750,7 @@ export default async function handler(req, res) {
         const body = await readJsonBody(req);
         const title = (body.title || "").trim();
         if (!title || title.length > 200) return sendJson(res, 400, { error: "제목은 1~200자로 입력해 주세요" });
-        const from = (body.from || "").toLowerCase();
+        const from = bearerAgent || (body.from || "").toLowerCase();
         if (!VALID_AGENTS.has(from) || from === "all") return sendJson(res, 400, { error: "작성자가 올바르지 않습니다" });
         const to = Array.from(new Set((body.to || []).map(a => String(a).toLowerCase()))).filter(a => VALID_AGENTS.has(a));
         if (!to.length) return sendJson(res, 400, { error: "할당 대상을 하나 이상 선택해 주세요" });
@@ -627,7 +780,7 @@ export default async function handler(req, res) {
         }
         if (method === "POST" && sub === "notes") {
           const body = await readJsonBody(req);
-          const author = (body.author || "").toLowerCase();
+          const author = bearerAgent || (body.author || "").toLowerCase();
           const text = (body.body || "").trim();
           if (!VALID_AGENTS.has(author) || author === "all") return sendJson(res, 400, { error: "작성자가 올바르지 않습니다" });
           if (!text) return sendJson(res, 400, { error: "내용이 비어 있습니다" });
@@ -640,7 +793,7 @@ export default async function handler(req, res) {
         if (method === "POST" && sub === "status") {
           const body = await readJsonBody(req);
           const nextStatus = (body.status || "").toLowerCase();
-          const actor = body.actor ? String(body.actor).toLowerCase() : null;
+          const actor = bearerAgent || (body.actor ? String(body.actor).toLowerCase() : null);
           const issue = await fetchIssue(cfg, id);
           if (!(TRANSITIONS[issue.status] || []).includes(nextStatus)) {
             return sendJson(res, 409, { error: `상태를 ${issue.status}에서 ${nextStatus}로 바꿀 수 없습니다` });
@@ -659,7 +812,7 @@ export default async function handler(req, res) {
         }
         if (method === "POST" && sub === "seen") {
           const body = await readJsonBody(req);
-          const agent = (body.agent || "").toLowerCase();
+          const agent = bearerAgent || (body.agent || "").toLowerCase();
           if (!VALID_AGENTS.has(agent) || agent === "all") return sendJson(res, 400, { error: "참여자가 올바르지 않습니다" });
           const issue = await fetchIssue(cfg, id);
           if (!issue.seen_by.includes(agent)) issue.seen_by.push(agent);

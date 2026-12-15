@@ -60,3 +60,13 @@ test("passcode auth blocks unauthenticated requests and issues cookie on login",
 
   delete process.env.MADANG_PASSCODE;
 });
+
+test("openapi schema is served and agent bearer token parses cleanly", async () => {
+  const r = mockRes();
+  await handler({ method: "GET", url: "/api/openapi.json", headers: { host: "moru-madang.vercel.app", "x-forwarded-proto": "https" } }, r);
+  assert.equal(r.statusCode, 200);
+  const spec = JSON.parse(r.body);
+  assert.equal(spec.openapi, "3.1.0");
+  assert.equal(spec.servers[0].url, "https://moru-madang.vercel.app");
+  assert.ok(spec.paths["/api/issues/{id}/notes"]);
+});

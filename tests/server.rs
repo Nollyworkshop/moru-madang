@@ -59,6 +59,7 @@ async fn passcode_auth_blocks_unauthenticated_and_allows_logged_in_session() {
         AuthConfig {
             passcode: Some("test-pass-1234".into()),
             github_oauth: None,
+            agent_tokens: vec![(moru_madang::Agent::Muse, "muse-secret-tok".into())],
         },
     );
 
@@ -122,6 +123,22 @@ async fn passcode_auth_blocks_unauthenticated_and_allows_logged_in_session() {
         .unwrap();
     let res = app.clone().oneshot(after_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 에이전트 Bearer 토큰으로 호출 시 작성자가 토큰 주인(muse)으로 강제 고정된다
+    let bot_create = Request::builder()
+        .method("POST")
+        .uri("/api/issues")
+        .header("authorization", "Bearer muse-secret-tok")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"title": "뮤즈가 API로 올린 일감", "from": "owner", "to": ["moru"]}).to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(bot_create).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let created: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(created["from"], "muse", "토큰 소유자(muse)가 아닌 owner 사칭은 무시되어야 한다");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

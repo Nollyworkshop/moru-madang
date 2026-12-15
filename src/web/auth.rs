@@ -5,7 +5,8 @@
 //!   `MADANG_GITHUB_CLIENT_SECRET` + `MADANG_ALLOWED_USERS`)가 하나라도 켜지면
 //!   모든 `/api/*`와 `/`가 세션 쿠키(`HttpOnly; SameSite=Lax`)를 요구한다.
 
-use axum::http::header::{COOKIE, SET_COOKIE};
+use crate::model::Agent;
+use axum::http::header::{AUTHORIZATION, COOKIE, SET_COOKIE};
 use axum::http::HeaderMap;
 use std::collections::HashMap;
 use std::fmt;
@@ -41,20 +42,44 @@ impl fmt::Debug for GitHubOAuthConfig {
 pub struct AuthConfig {
     pub passcode: Option<String>,
     pub github_oauth: Option<GitHubOAuthConfig>,
+    /// 에이전트 전용 Bearer 토큰 목록 `(Agent, token)`.
+    pub agent_tokens: Vec<(Agent, String)>,
 }
 
 impl fmt::Debug for AuthConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let agents: Vec<&'static str> = self.agent_tokens.iter().map(|(a, _)| a.as_str()).collect();
         f.debug_struct("AuthConfig")
             .field("passcode", &self.passcode.as_ref().map(|_| "<redacted>"))
             .field("github_oauth", &self.github_oauth)
+            .field("agent_tokens_for", &agents)
             .finish()
     }
 }
 
+/// `mochi:tok1,muse:tok2,duet:tok3,moru:tok4` 형식의 에이전트 토큰 문자열을 파싱한다.
+pub fn parse_agent_tokens(raw: &str) -> Vec<(Agent, String)> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let Some((a, tok)) = part.split_once(':') else {
+            continue;
+        };
+        let tok = tok.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        if let Ok(agent) = a.trim().parse::<Agent>() {
+            if agent != Agent::All {
+                out.push((agent, tok.to_string()));
+            }
+        }
+    }
+    out
+}
+
 impl AuthConfig {
     pub fn is_enabled(&self) -> bool {
-        self.passcode.is_some() || self.github_oauth.is_some()
+        self.passcode.is_some() || self.github_oauth.is_some() || !self.agent_tokens.is_empty()
     }
 
     pub fn verify_passcode(&self, candidate: &str) -> bool {
@@ -62,6 +87,15 @@ impl AuthConfig {
             return false;
         };
         constant_time_eq(expected.as_bytes(), candidate.as_bytes())
+    }
+
+    pub fn verify_agent_token(&self, candidate: &str) -> Option<Agent> {
+        for (agent, expected) in &self.agent_tokens {
+            if constant_time_eq(expected.as_bytes(), candidate.as_bytes()) {
+                return Some(*agent);
+            }
+        }
+        None
     }
 }
 
@@ -87,6 +121,18 @@ impl AuthManager {
 
     pub fn is_enabled(&self) -> bool {
         self.config.is_enabled()
+    }
+
+    pub fn current_agent_bearer(&self, headers: &HeaderMap) -> Option<Agent> {
+        let raw = headers.get(AUTHORIZATION)?.to_str().ok()?;
+        let token = raw
+            .strip_prefix("Bearer ")
+            .or_else(|| raw.strip_prefix("bearer "))?
+            .trim();
+        if token.is_empty() {
+            return None;
+        }
+        self.config.verify_agent_token(token)
     }
 
     pub fn current_user(&self, headers: &HeaderMap) -> Option<String> {

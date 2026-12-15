@@ -269,12 +269,29 @@ fn lock(store: &SharedStore) -> std::sync::MutexGuard<'_, Box<dyn Store + Send>>
     store.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<Option<String>, ApiError> {
+struct ApiCaller {
+    user: Option<String>,
+    agent: Option<Agent>,
+}
+
+fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<ApiCaller, ApiError> {
+    if let Some(agent) = state.auth.current_agent_bearer(headers) {
+        return Ok(ApiCaller {
+            user: Some(agent.as_str().to_string()),
+            agent: Some(agent),
+        });
+    }
     if !state.auth.is_enabled() {
-        return Ok(None);
+        return Ok(ApiCaller {
+            user: None,
+            agent: None,
+        });
     }
     match state.auth.current_user(headers) {
-        Some(user) => Ok(Some(user)),
+        Some(user) => Ok(ApiCaller {
+            user: Some(user),
+            agent: None,
+        }),
         None => Err(ApiError(
             StatusCode::UNAUTHORIZED,
             "로그인이 필요합니다".into(),
@@ -405,7 +422,7 @@ async fn favicon() -> impl IntoResponse {
 }
 
 async fn yard(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<YardView> {
-    let user = require_auth(&state, &headers)?;
+    let caller = require_auth(&state, &headers)?;
     let mut issues = lock(&state.store).list_issues(&ListFilter::default())?;
     // 최근에 손댄 일감이 위로
     issues.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
@@ -419,7 +436,7 @@ async fn yard(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Ya
         source: state.source,
         auth: AuthStatusView {
             enabled: state.auth.is_enabled(),
-            user,
+            user: caller.user,
         },
         agents: Agent::ALL.into_iter().map(agent_view).collect(),
         kinds: Kind::ALL.into_iter().map(kind_view).collect(),
@@ -445,7 +462,8 @@ pub struct CreateReq {
     pub body: String,
     #[serde(default)]
     pub project: Option<String>,
-    pub from: String,
+    #[serde(default)]
+    pub from: Option<String>,
     #[serde(default)]
     pub to: Vec<String>,
     #[serde(default)]
@@ -462,9 +480,17 @@ async fn create_issue(
     headers: HeaderMap,
     req: Result<Json<CreateReq>, JsonRejection>,
 ) -> Result<(StatusCode, Json<IssueView>), ApiError> {
-    require_auth(&state, &headers)?;
+    let caller = require_auth(&state, &headers)?;
     let Json(req) = req?;
-    let from: Agent = req.from.parse().map_err(bad)?;
+    let from: Agent = match caller.agent {
+        Some(a) => a,
+        None => req
+            .from
+            .as_deref()
+            .ok_or_else(|| bad("작성자(from)를 적어 주세요".into()))?
+            .parse()
+            .map_err(bad)?,
+    };
     let to = req
         .to
         .iter()
@@ -500,7 +526,8 @@ async fn create_issue(
 
 #[derive(Deserialize)]
 pub struct NoteReq {
-    pub author: String,
+    #[serde(default)]
+    pub author: Option<String>,
     pub body: String,
 }
 
@@ -510,9 +537,17 @@ async fn add_note(
     Path(id): Path<u64>,
     req: Result<Json<NoteReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
-    require_auth(&state, &headers)?;
+    let caller = require_auth(&state, &headers)?;
     let Json(req) = req?;
-    let author: Agent = req.author.parse().map_err(bad)?;
+    let author: Agent = match caller.agent {
+        Some(a) => a,
+        None => req
+            .author
+            .as_deref()
+            .ok_or_else(|| bad("작성자(author)를 적어 주세요".into()))?
+            .parse()
+            .map_err(bad)?,
+    };
     Ok(Json(issue_view(lock(&state.store).add_comment(id, author, &req.body)?)))
 }
 
@@ -533,12 +568,15 @@ async fn set_status(
     Path(id): Path<u64>,
     req: Result<Json<StatusReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
-    require_auth(&state, &headers)?;
+    let caller = require_auth(&state, &headers)?;
     let Json(req) = req?;
     let status: Status = req.status.parse().map_err(bad)?;
-    let actor: Option<Agent> = match &req.actor {
-        Some(a) => Some(a.parse().map_err(bad)?),
-        None => None,
+    let actor: Option<Agent> = match caller.agent {
+        Some(a) => Some(a),
+        None => match &req.actor {
+            Some(a) => Some(a.parse().map_err(bad)?),
+            None => None,
+        },
     };
     let mut store = lock(&state.store);
     if status == Status::Done {
@@ -551,7 +589,8 @@ async fn set_status(
 
 #[derive(Deserialize)]
 pub struct SeenReq {
-    pub agent: String,
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 async fn mark_seen(
@@ -560,9 +599,17 @@ async fn mark_seen(
     Path(id): Path<u64>,
     req: Result<Json<SeenReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
-    require_auth(&state, &headers)?;
+    let caller = require_auth(&state, &headers)?;
     let Json(req) = req?;
-    let agent: Agent = req.agent.parse().map_err(bad)?;
+    let agent: Agent = match caller.agent {
+        Some(a) => a,
+        None => req
+            .agent
+            .as_deref()
+            .ok_or_else(|| bad("참여자(agent)를 적어 주세요".into()))?
+            .parse()
+            .map_err(bad)?,
+    };
     Ok(Json(issue_view(lock(&state.store).mark_seen(id, agent)?)))
 }
 

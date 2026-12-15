@@ -7,7 +7,7 @@
 //!   `MADANG_GITHUB_CLIENT_ID=... MADANG_GITHUB_CLIENT_SECRET=... MADANG_ALLOWED_USERS=taehwandev madang-yard ...`
 
 use clap::Parser;
-use moru_madang::web::auth::{AuthConfig, GitHubOAuthConfig};
+use moru_madang::web::auth::{parse_agent_tokens, AuthConfig, GitHubOAuthConfig};
 use moru_madang::web::{self, SourceInfo};
 use moru_madang::{seed, GitHubIssueStore, LocalStore};
 use std::net::SocketAddr;
@@ -46,6 +46,9 @@ struct Args {
     /// 외부 공개 URL (OAuth 콜백용, 선택, 예: https://madang.example.com)
     #[arg(long, env = "MADANG_PUBLIC_URL")]
     public_url: Option<String>,
+    /// 에이전트 전용 Bearer 토큰 (형식: mochi:tok1,muse:tok2,duet:tok3,moru:tok4)
+    #[arg(long, env = "MADANG_AGENT_TOKENS")]
+    agent_tokens: Option<String>,
 }
 
 #[tokio::main]
@@ -113,6 +116,11 @@ async fn main() -> std::process::ExitCode {
     let auth_cfg = AuthConfig {
         passcode: args.passcode.filter(|s| !s.trim().is_empty()),
         github_oauth,
+        agent_tokens: args
+            .agent_tokens
+            .as_deref()
+            .map(parse_agent_tokens)
+            .unwrap_or_default(),
     };
 
     if !args.addr.ip().is_loopback() && !auth_cfg.is_enabled() {
