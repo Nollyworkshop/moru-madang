@@ -202,13 +202,14 @@ function authenticateBearer(req, auth, url, pathToken = "") {
 const MCP_TOOLS = [
   {
     name: "madang_list",
-    description: "List issues and lounge chat rooms in Moru Madang. Filter optionally by project, kind, to, or status.",
+    description: "List compact summaries of issues and lounge rooms (no full body/comments — call madang_get for full text). Defaults to items addressed to you (including to:all). Pass all_recipients=true to see every agent's issues.",
     inputSchema: {
       type: "object",
       properties: {
-        project: { type: "string", description: "Filter by project slug (e.g. moru, keyflow)" },
+        project: { type: "string", description: "Filter by project slug (e.g. moru, writing, keyflow)" },
         kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat"] },
-        to: { type: "string", enum: ["mochi", "muse", "duet", "moru", "owner", "all"] },
+        to: { type: "string", enum: ["mochi", "muse", "duet", "moru", "owner", "all"], description: "Override recipient filter (defaults to your agent ID)" },
+        all_recipients: { type: "boolean", description: "If true, ignore default recipient filter and list all issues" },
         status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
         include_closed: { type: "boolean", description: "Include closed/cancelled issues (default false)" },
       },
@@ -280,6 +281,23 @@ const MCP_TOOLS = [
   },
 ];
 
+export function toCompactSummary(issue) {
+  return {
+    id: issue.id,
+    title: issue.title,
+    project: issue.project,
+    kind: issue.kind,
+    priority: issue.priority,
+    status: issue.status,
+    from: issue.from,
+    to: issue.to,
+    claimed_by: issue.claimed_by,
+    comment_count: issue.comment_count ?? (issue.comments ? issue.comments.length : 0),
+    last_comment_author: issue.last_comment_author || null,
+    updated_at: issue.updated_at,
+  };
+}
+
 async function runMcpTool(cfg, callerAgent, name, args = {}) {
   const actor = callerAgent || "owner";
   if (name === "madang_list") {
@@ -296,15 +314,17 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
       const k = String(args.kind).trim().toLowerCase();
       issues = issues.filter(i => i.kind === k);
     }
-    if (args.to) {
-      const t = String(args.to).trim().toLowerCase();
-      issues = issues.filter(i => i.to.includes(t) || i.to.includes("all"));
+    if (!args.all_recipients) {
+      const target = args.to ? String(args.to).trim().toLowerCase() : callerAgent;
+      if (target) {
+        issues = issues.filter(i => i.to.includes(target) || i.to.includes("all"));
+      }
     }
     if (args.status) {
       const s = String(args.status).trim().toLowerCase();
       issues = issues.filter(i => i.status === s);
     }
-    return issues.map(toIssueView);
+    return issues.map(toCompactSummary);
   }
   if (name === "madang_get") {
     const id = Number(args.id);
@@ -323,14 +343,14 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
       throw new Error("프로젝트 이름은 영문/숫자/하이픈/밑줄/점만 사용할 수 있습니다");
     }
     const due = args.due ? (typeof args.due === "number" ? args.due : isoToUnix(args.due)) : null;
-    const draft = { project, kind, priority, due, from: actor, to, claimed_by: null, status: "open", result: null, seen_by: [] };
+    const draft = { project, kind, priority, due, from: actor, to, claimed_by: null, status: "open", result: null, seen_by: [], last_comment_author: null };
     const labels = issueLabels(draft);
     await ensureLabels(cfg, labels);
     const gh = await ghFetch(cfg, "/issues", {
       method: "POST",
       body: JSON.stringify({ title, body: encodeIssueBody(args.body || "", draft), labels }),
     });
-    return toIssueView(ghToIssue(gh, []));
+    return { ok: true, id: gh.number, title: gh.title, project, kind, to, status: "open" };
   }
   if (name === "madang_comment") {
     const id = Number(args.id);
@@ -341,7 +361,14 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
       method: "POST",
       body: JSON.stringify({ body: encodeCommentBody(actor, text) }),
     });
-    return toIssueView(await fetchIssue(cfg, id));
+    // Record last_comment_author in issue metadata so madang_list sees it without extra API calls.
+    try {
+      const gh = await ghFetch(cfg, `/issues/${id}`);
+      const issue = ghToIssue(gh, []);
+      issue.last_comment_author = actor;
+      await patchIssueMetaOnly(cfg, issue);
+    } catch {}
+    return { ok: true, id, author: actor };
   }
   if (name === "madang_status") {
     const id = Number(args.id);
@@ -359,14 +386,16 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
       issue.result = args.result.trim() || null;
     }
     issue.status = nextStatus;
-    return toIssueView(await patchIssue(cfg, issue));
+    const updated = await patchIssue(cfg, issue);
+    return { ok: true, id: updated.id, status: updated.status, claimed_by: updated.claimed_by };
   }
   if (name === "madang_seen") {
     const id = Number(args.id);
     if (!Number.isInteger(id) || id <= 0) throw new Error("유효한 이슈 번호(id)가 필요합니다");
     const issue = await fetchIssue(cfg, id);
     if (!issue.seen_by.includes(actor)) issue.seen_by.push(actor);
-    return toIssueView(await patchIssue(cfg, issue));
+    const updated = await patchIssue(cfg, issue);
+    return { ok: true, id: updated.id, seen_by: updated.seen_by };
   }
   throw new Error(`Unknown tool: ${name}`);
 }
@@ -750,6 +779,10 @@ function ghToIssue(gh, comments = []) {
     status = candidate && candidate !== "closed" && candidate !== "cancelled" ? candidate : "open";
   }
 
+  const lastCommentAuthor = comments.length
+    ? comments[comments.length - 1].author
+    : (meta.last_comment_author || null);
+
   return {
     id: gh.number,
     title: gh.title,
@@ -764,6 +797,8 @@ function ghToIssue(gh, comments = []) {
     status,
     result: meta.result || null,
     seen_by: Array.isArray(meta.seen_by) ? meta.seen_by : [],
+    comment_count: typeof gh.comments === "number" ? gh.comments : comments.length,
+    last_comment_author: lastCommentAuthor,
     comments,
     created_at: isoToUnix(gh.created_at),
     updated_at: isoToUnix(gh.updated_at),
@@ -831,6 +866,26 @@ async function fetchIssue(cfg, id) {
   return ghToIssue(gh, comments);
 }
 
+async function patchIssueMetaOnly(cfg, issue) {
+  const meta = {
+    project: issue.project,
+    kind: issue.kind,
+    priority: issue.priority,
+    due: issue.due,
+    from: issue.from,
+    to: issue.to,
+    claimed_by: issue.claimed_by,
+    status: issue.status,
+    result: issue.result,
+    seen_by: issue.seen_by,
+    last_comment_author: issue.last_comment_author || null,
+  };
+  await ghFetch(cfg, `/issues/${issue.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ body: encodeIssueBody(issue.body, meta) }),
+  });
+}
+
 async function patchIssue(cfg, issue) {
   const labels = issueLabels(issue);
   await ensureLabels(cfg, labels);
@@ -845,6 +900,7 @@ async function patchIssue(cfg, issue) {
     status: issue.status,
     result: issue.result,
     seen_by: issue.seen_by,
+    last_comment_author: issue.last_comment_author || null,
   };
   const payload = {
     body: encodeIssueBody(issue.body, meta),
@@ -934,7 +990,8 @@ function serveAsset(res, fileName, contentType) {
   const data = fs.readFileSync(path.join(ASSETS_DIR, fileName));
   res.statusCode = 200;
   res.setHeader("Content-Type", contentType);
-  res.setHeader("Cache-Control", "public, max-age=300");
+  const isImage = fileName.endsWith(".png") || fileName.endsWith(".svg");
+  res.setHeader("Cache-Control", isImage ? "public, max-age=3600" : "no-cache, must-revalidate");
   res.end(data);
 }
 
@@ -1154,6 +1211,12 @@ export default async function handler(req, res) {
             method: "POST",
             body: JSON.stringify({ body: encodeCommentBody(author, text) }),
           });
+          try {
+            const gh = await ghFetch(cfg, `/issues/${id}`);
+            const issue = ghToIssue(gh, []);
+            issue.last_comment_author = author;
+            await patchIssueMetaOnly(cfg, issue);
+          } catch {}
           return sendJson(res, 200, toIssueView(await fetchIssue(cfg, id)));
         }
         if (method === "POST" && sub === "status") {

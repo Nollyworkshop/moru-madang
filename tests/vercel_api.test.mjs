@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import handler, { decodeIssueBody, encodeIssueBody, signSession, verifySession } from "../api/index.mjs";
+import handler, { decodeIssueBody, encodeIssueBody, signSession, toCompactSummary, verifySession } from "../api/index.mjs";
 
 function mockRes() {
   const headers = {};
@@ -230,4 +230,28 @@ test("well-known OAuth discovery returns clean JSON 404 without login redirect",
     JSON.parse(r.body);
   }
   delete process.env.MADANG_PASSCODE;
+});
+
+test("toCompactSummary strips body and comments while preserving last_comment_author", () => {
+  const s = toCompactSummary({
+    id: 11,
+    title: "Slim MCP",
+    body: "Very long draft ".repeat(500),
+    project: "moru-madang",
+    kind: "task",
+    priority: "normal",
+    status: "open",
+    from: "duet",
+    to: ["owner"],
+    claimed_by: null,
+    comment_count: 3,
+    last_comment_author: "moru",
+    comments: [{ id: 1, author: "moru", body: "huge" }],
+    updated_at: 1700000000,
+  });
+  assert.equal(s.id, 11);
+  assert.equal(s.last_comment_author, "moru");
+  assert.equal(s.comment_count, 3);
+  assert.equal("body" in s, false);
+  assert.equal("comments" in s, false);
 });

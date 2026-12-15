@@ -55,27 +55,72 @@ function esc(s) {
   }[c]));
 }
 
+const PREFS_KEY = "madang_profile_prefs_v1";
+const CHAR_PRESETS = ["mo", "dot", "🐱", "🦊", "🐻", "🐰", "🐙", "🤖", "✨", "🔥", "✍️", "👑", "🧠", "🦉"];
+const COLOR_PRESETS = ["#0a0a0b", "#ea580c", "#7c3aed", "#0284c7", "#059669", "#db2777", "#d97706", "#4f46e5"];
+
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    return raw ? JSON.parse(raw) : { brandName: "", brandAvatar: "mo", agents: {} };
+  } catch {
+    return { brandName: "", brandAvatar: "mo", agents: {} };
+  }
+}
+
+function savePrefs(prefs) {
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch {}
+}
+
+let prefs = loadPrefs();
+
 function agentInfo(id) {
-  return (state.yard && state.yard.agents.find(a => a.id === id)) || { id, name: id, role: "" };
+  const base = (state.yard && state.yard.agents.find(a => a.id === id)) || { id, name: id, role: "" };
+  const custom = (prefs.agents && prefs.agents[id]) || {};
+  return {
+    id,
+    name: custom.name || base.name,
+    role: custom.role || base.role,
+    avatar: custom.avatar || (id === "moru" ? "mo" : "dot"),
+    color: custom.color || AGENT_COLOR[id] || "#71717a",
+  };
+}
+
+function renderBrand() {
+  const name = prefs.brandName || "모루 마당";
+  const elName = $("#brand-name");
+  if (elName) elName.textContent = name;
+  document.title = name;
+  const elAva = $("#brand-avatar");
+  if (elAva) {
+    const av = prefs.brandAvatar || "mo";
+    elAva.innerHTML = av === "mo"
+      ? `<img class="brand-mo" src="/assets/mo.png" alt="${esc(name)}">`
+      : `<span>${esc(av)}</span>`;
+  }
+}
+
+function agentIconSmall(a) {
+  if (a.avatar === "mo") return `<img class="ava-mo" src="/assets/mo.png" alt="${esc(a.name)}">`;
+  if (a.avatar && a.avatar !== "dot") return `<span class="ava-emoji">${esc(a.avatar)}</span>`;
+  return `<span class="agent-dot" style="--c:${a.color}"></span>`;
 }
 
 function agentPill(id, extraClass = "") {
   if (id === "all") return `<span class="ava ${extraClass}">모두</span>`;
   const a = agentInfo(id);
-  const c = AGENT_COLOR[id] || "#71717a";
-  const icon = id === "moru"
-    ? `<img class="ava-mo" src="/assets/mo.png" alt="모루">`
-    : `<span class="agent-dot" style="--c:${c}"></span>`;
-  return `<span class="ava ${extraClass}" title="${esc(a.name)} · ${esc(a.role)}">${icon}${esc(a.name)}</span>`;
+  return `<span class="ava ${extraClass}" title="${esc(a.name)} · ${esc(a.role)}">${agentIconSmall(a)}${esc(a.name)}</span>`;
 }
 
 function agentCircle(id) {
   const a = agentInfo(id);
-  if (id === "moru") {
-    return `<span class="ava-circle is-moru" title="모루"><img src="/assets/mo.png" alt="모루"></span>`;
+  if (a.avatar === "mo") {
+    return `<span class="ava-circle is-moru" title="${esc(a.name)}"><img src="/assets/mo.png" alt="${esc(a.name)}"></span>`;
   }
-  const c = AGENT_COLOR[id] || "#71717a";
-  return `<span class="ava-circle" style="--c:${c}" title="${esc(a.name)} · ${esc(a.role)}">${esc(a.name.slice(0, 2))}</span>`;
+  if (a.avatar && a.avatar !== "dot") {
+    return `<span class="ava-circle is-emoji" title="${esc(a.name)}">${esc(a.avatar)}</span>`;
+  }
+  return `<span class="ava-circle" style="--c:${a.color}" title="${esc(a.name)} · ${esc(a.role)}">${esc(a.name.slice(0, 2))}</span>`;
 }
 
 function recipientsHtml(issue) {
@@ -187,6 +232,7 @@ async function load() {
 
 function render() {
   if (!state.yard) return;
+  renderBrand();
   renderSource();
   renderAuth();
   renderModeTabs();
@@ -259,12 +305,10 @@ function renderFilters() {
 
   $("#agent-filters").innerHTML = [
     `<button class="chip ${state.agent ? "" : "on"}" data-agent="">전체</button>`,
-    ...state.yard.agents.map(a => {
+    ...state.yard.agents.map(base => {
+      const a = agentInfo(base.id);
       const cnt = active.filter(i => i.to.includes(a.id) || i.to.includes("all")).length;
-      const icon = a.id === "moru"
-        ? `<img class="ava-mo" src="/assets/mo.png" alt="모루">`
-        : `<span class="agent-dot" style="--c:${AGENT_COLOR[a.id] || "#71717a"}"></span>`;
-      return `<button class="chip ${state.agent === a.id ? "on" : ""}" data-agent="${esc(a.id)}">${icon}${esc(a.name)} <span class="chip-count">${cnt}</span></button>`;
+      return `<button class="chip ${state.agent === a.id ? "on" : ""}" data-agent="${esc(a.id)}">${agentIconSmall(a)}${esc(a.name)} <span class="chip-count">${cnt}</span></button>`;
     }),
   ].join("");
 
@@ -623,17 +667,18 @@ function openLeave(prefill = {}) {
   $("#project-suggestions").innerHTML = suggestions.map(p => `<option value="${esc(p)}">`).join("");
 
   $("#leave-from").innerHTML = y.agents
-    .map(a => `<option value="${esc(a.id)}" ${a.id === "owner" ? "selected" : ""}>${esc(a.name)} (${esc(a.role)})</option>`)
+    .map(base => {
+      const a = agentInfo(base.id);
+      return `<option value="${esc(a.id)}" ${a.id === "owner" ? "selected" : ""}>${esc(a.name)} (${esc(a.role)})</option>`;
+    })
     .join("");
 
   $("#leave-to").innerHTML = `
     <label class="pick-chip"><input type="checkbox" name="to" value="all" ${prefill.toAll ? "checked" : ""}><span>모두에게</span></label>`
-    + y.agents.map(a => {
-      const icon = a.id === "moru"
-        ? `<img class="ava-mo" src="/assets/mo.png" alt="모루">`
-        : `<span class="agent-dot" style="--c:${AGENT_COLOR[a.id] || "#71717a"}"></span>`;
+    + y.agents.map(base => {
+      const a = agentInfo(base.id);
       return `<label class="pick-chip">
-        <input type="checkbox" name="to" value="${esc(a.id)}">${icon}<span>${esc(a.name)}</span>
+        <input type="checkbox" name="to" value="${esc(a.id)}">${agentIconSmall(a)}<span>${esc(a.name)}</span>
       </label>`;
     }).join("");
 
@@ -825,6 +870,115 @@ document.addEventListener("submit", async e => {
       await load();
     } catch (err) { toast(err.message, "err"); }
   }
+});
+
+// ---------- 이름·캐릭터 설정 모달 ----------
+
+function charOptHtml(val, selected, fieldName) {
+  const inner = val === "mo"
+    ? `<img src="/assets/mo.png" alt="모루">`
+    : (val === "dot" ? `<span style="font-size:11px;font-weight:700">글자</span>` : esc(val));
+  return `<button type="button" class="char-opt ${selected === val ? "on" : ""}" data-pick-field="${esc(fieldName)}" data-pick-val="${esc(val)}">${inner}</button>`;
+}
+
+function openSettings() {
+  if (!state.yard) return;
+  const brandAva = prefs.brandAvatar || "mo";
+  const brandSection = `
+    <div class="settings-agent-card">
+      <div class="settings-agent-head">마당(제품) 브랜드</div>
+      <label class="field">
+        <span class="field-label">마당 이름</span>
+        <input name="brandName" value="${esc(prefs.brandName || "모루 마당")}" maxlength="40" placeholder="예: 모루 마당, 키플로우 마당">
+      </label>
+      <div class="field">
+        <span class="field-label">대표 캐릭터</span>
+        <input type="hidden" name="brandAvatar" value="${esc(brandAva)}">
+        <div class="char-picker">
+          ${CHAR_PRESETS.filter(v => v !== "dot").map(v => charOptHtml(v, brandAva, "brandAvatar")).join("")}
+        </div>
+      </div>
+    </div>`;
+
+  const agentCards = state.yard.agents.map(base => {
+    const a = agentInfo(base.id);
+    return `
+      <div class="settings-agent-card">
+        <div class="settings-agent-head">${agentIconSmall(a)} <span>${esc(base.id)}</span></div>
+        <div class="field-grid-2">
+          <label class="field">
+            <span class="field-label">표시 이름</span>
+            <input name="name_${esc(base.id)}" value="${esc(a.name)}" maxlength="20">
+          </label>
+          <label class="field">
+            <span class="field-label">역할</span>
+            <input name="role_${esc(base.id)}" value="${esc(a.role)}" maxlength="30">
+          </label>
+        </div>
+        <div class="field">
+          <span class="field-label">캐릭터</span>
+          <input type="hidden" name="avatar_${esc(base.id)}" value="${esc(a.avatar)}">
+          <div class="char-picker">
+            ${CHAR_PRESETS.map(v => charOptHtml(v, a.avatar, `avatar_${base.id}`)).join("")}
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">색상</span>
+          <input type="hidden" name="color_${esc(base.id)}" value="${esc(a.color)}">
+          <div class="char-picker">
+            ${COLOR_PRESETS.map(c => `<button type="button" class="char-opt ${a.color === c ? "on" : ""}" data-pick-field="color_${esc(base.id)}" data-pick-val="${c}" style="background:${c}"></button>`).join("")}
+          </div>
+        </div>
+      </div>`;
+  }).join("");
+
+  $("#settings-body").innerHTML = brandSection + agentCards;
+  $("#settings-dialog").showModal();
+}
+
+$("#settings-btn").addEventListener("click", openSettings);
+$("#settings-cancel").addEventListener("click", () => $("#settings-dialog").close());
+$("#settings-close-x").addEventListener("click", () => $("#settings-dialog").close());
+$("#settings-reset").addEventListener("click", () => {
+  prefs = { brandName: "", brandAvatar: "mo", agents: {} };
+  savePrefs(prefs);
+  $("#settings-dialog").close();
+  render();
+  toast("기본 이름·캐릭터로 복구했습니다");
+});
+
+document.addEventListener("click", e => {
+  const opt = e.target.closest("[data-pick-field]");
+  if (!opt) return;
+  const field = opt.dataset.pickField;
+  const val = opt.dataset.pickVal;
+  const input = $(`#settings-form [name="${field}"]`);
+  if (input) input.value = val;
+  opt.parentElement.querySelectorAll(".char-opt").forEach(b => b.classList.remove("on"));
+  opt.classList.add("on");
+});
+
+$("#settings-form").addEventListener("submit", e => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const next = {
+    brandName: String(f.get("brandName") || "").trim(),
+    brandAvatar: String(f.get("brandAvatar") || "mo"),
+    agents: {},
+  };
+  for (const base of state.yard.agents) {
+    next.agents[base.id] = {
+      name: String(f.get(`name_${base.id}`) || "").trim() || base.name,
+      role: String(f.get(`role_${base.id}`) || "").trim() || base.role,
+      avatar: String(f.get(`avatar_${base.id}`) || (base.id === "moru" ? "mo" : "dot")),
+      color: String(f.get(`color_${base.id}`) || AGENT_COLOR[base.id] || "#71717a"),
+    };
+  }
+  prefs = next;
+  savePrefs(prefs);
+  $("#settings-dialog").close();
+  render();
+  toast("마당·캐릭터 설정을 저장했습니다");
 });
 
 $("#logout-btn").addEventListener("click", async () => {

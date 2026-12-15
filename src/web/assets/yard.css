@@ -78,11 +78,82 @@ button, input, select, textarea {
   letter-spacing: -0.02em;
 }
 
+.brand-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  font-size: 20px;
+  flex-shrink: 0;
+}
+
 .brand-mo {
   width: 30px;
   height: 30px;
   object-fit: contain;
   flex-shrink: 0;
+}
+
+.ava-emoji {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.ava-circle.is-emoji {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 18px;
+}
+
+.settings-agent-card {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-agent-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.char-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.char-opt {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 15px;
+  padding: 0;
+}
+
+.char-opt img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+.char-opt.on {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1.5px var(--ink);
 }
 
 .mode-tabs {
