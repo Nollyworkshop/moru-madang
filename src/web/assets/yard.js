@@ -86,29 +86,29 @@ function renderRichText(raw) {
 
 async function uploadImageFile(file, textarea) {
   if (!file || !textarea) return;
-  if (file.size > 3.5 * 1024 * 1024) {
-    toast("이미지는 최대 3.5MB까지 업로드할 수 있습니다", "err");
+  if (file.size > 4.2 * 1024 * 1024) {
+    toast("이미지는 최대 4.2MB까지 업로드할 수 있습니다", "err");
     return;
   }
   toast("이미지 업로드 중...");
   try {
-    const dataUrl = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(new Error("파일을 읽지 못했습니다"));
-      reader.readAsDataURL(file);
+    const resp = await fetch("/api/uploads", {
+      method: "POST",
+      headers: {
+        "Content-Type": file.type || "image/png",
+        "X-Filename": encodeURIComponent(file.name || "image.png"),
+      },
+      body: file,
     });
-    const res = await api("/api/uploads", {
-      filename: file.name || "image.png",
-      content_type: file.type || "image/png",
-      data_base64: dataUrl,
-    });
+    if (resp.status === 401) { location.href = "/login"; return; }
+    const res = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(res.error || `업로드 실패 (${resp.status})`);
     const insert = `\n${res.markdown}\n`;
     const start = textarea.selectionStart ?? textarea.value.length;
     const end = textarea.selectionEnd ?? textarea.value.length;
     textarea.value = textarea.value.slice(0, start) + insert + textarea.value.slice(end);
     textarea.focus();
-    toast("이미지를 Git 저장소에 올렸습니다");
+    toast("이미지를 Git 저장소에 올렸습니다 (서명 URL 포함)");
   } catch (err) {
     toast(`업로드 실패: ${err.message}`, "err");
   }
@@ -133,9 +133,27 @@ function savePrefs(prefs) {
 
 let prefs = loadPrefs();
 
+function isAvatarUrl(v) {
+  return typeof v === "string" && (v.startsWith("/api/uploads/") || v.startsWith("https://"));
+}
+
+function effectivePrefs() {
+  const srv = (state.yard && state.yard.profiles) || {};
+  const mergedAgents = { ...(srv.agents || {}) };
+  for (const [k, v] of Object.entries((prefs && prefs.agents) || {})) {
+    mergedAgents[k] = { ...(mergedAgents[k] || {}), ...v };
+  }
+  return {
+    brandName: prefs.brandName || srv.brandName || "",
+    brandAvatar: (prefs.brandAvatar && prefs.brandAvatar !== "mo") ? prefs.brandAvatar : (srv.brandAvatar || prefs.brandAvatar || "mo"),
+    agents: mergedAgents,
+  };
+}
+
 function agentInfo(id) {
   const base = (state.yard && state.yard.agents.find(a => a.id === id)) || { id, name: id, role: "" };
-  const custom = (prefs.agents && prefs.agents[id]) || {};
+  const ep = effectivePrefs();
+  const custom = (ep.agents && ep.agents[id]) || {};
   return {
     id,
     name: custom.name || base.name,
@@ -146,21 +164,23 @@ function agentInfo(id) {
 }
 
 function renderBrand() {
-  const name = prefs.brandName || "모루 마당";
+  const ep = effectivePrefs();
+  const name = ep.brandName || "모루 마당";
   const elName = $("#brand-name");
   if (elName) elName.textContent = name;
   document.title = name;
   const elAva = $("#brand-avatar");
   if (elAva) {
-    const av = prefs.brandAvatar || "mo";
-    elAva.innerHTML = av === "mo"
-      ? `<img class="brand-mo" src="/assets/mo.png" alt="${esc(name)}">`
-      : `<span>${esc(av)}</span>`;
+    const av = ep.brandAvatar || "mo";
+    if (av === "mo") elAva.innerHTML = `<img class="brand-mo" src="/assets/mo.png" alt="${esc(name)}">`;
+    else if (isAvatarUrl(av)) elAva.innerHTML = `<img class="brand-mo" style="border-radius:50%;object-fit:cover" src="${esc(av)}" alt="${esc(name)}">`;
+    else elAva.innerHTML = `<span>${esc(av)}</span>`;
   }
 }
 
 function agentIconSmall(a) {
   if (a.avatar === "mo") return `<img class="ava-mo" src="/assets/mo.png" alt="${esc(a.name)}">`;
+  if (isAvatarUrl(a.avatar)) return `<img class="ava-mo" src="${esc(a.avatar)}" alt="${esc(a.name)}">`;
   if (a.avatar && a.avatar !== "dot") return `<span class="ava-emoji">${esc(a.avatar)}</span>`;
   return `<span class="agent-dot" style="--c:${a.color}"></span>`;
 }
@@ -175,6 +195,9 @@ function agentCircle(id) {
   const a = agentInfo(id);
   if (a.avatar === "mo") {
     return `<span class="ava-circle is-moru" title="${esc(a.name)}"><img src="/assets/mo.png" alt="${esc(a.name)}"></span>`;
+  }
+  if (isAvatarUrl(a.avatar)) {
+    return `<span class="ava-circle is-moru" title="${esc(a.name)}"><img style="object-fit:cover" src="${esc(a.avatar)}" alt="${esc(a.name)}"></span>`;
   }
   if (a.avatar && a.avatar !== "dot") {
     return `<span class="ava-circle is-emoji" title="${esc(a.name)}">${esc(a.avatar)}</span>`;
@@ -1060,7 +1083,7 @@ document.addEventListener("click", e => {
   opt.classList.add("on");
 });
 
-$("#settings-form").addEventListener("submit", e => {
+$("#settings-form").addEventListener("submit", async e => {
   e.preventDefault();
   const f = new FormData(e.target);
   const next = {
@@ -1078,6 +1101,11 @@ $("#settings-form").addEventListener("submit", e => {
   }
   prefs = next;
   savePrefs(prefs);
+  try {
+    await api("/api/profiles", next);
+  } catch (_) {
+    // Local Rust server falls back cleanly to browser localStorage.
+  }
   $("#settings-dialog").close();
   render();
   toast("마당·캐릭터 설정을 저장했습니다");

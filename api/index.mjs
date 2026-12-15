@@ -282,14 +282,28 @@ const MCP_TOOLS = [
   },
   {
     name: "madang_upload_image",
-    description: "Upload a base64-encoded image (PNG/JPEG/WebP/GIF, max 3.5MB) into the private GitHub repo uploads/ folder and return a markdown image tag.",
+    description: "Upload a base64-encoded image (PNG/JPEG/WebP/GIF, max 3MB decoded via base64; or use POST /api/uploads with raw image/* body up to 4.2MB) into the private GitHub repo uploads/ folder and return a signed URL that works inside and outside Madang.",
     inputSchema: {
       type: "object",
       required: ["content_type", "data_base64"],
       properties: {
         filename: { type: "string", description: "Optional alt text / filename" },
         content_type: { type: "string", enum: ["image/png", "image/jpeg", "image/webp", "image/gif"] },
-        data_base64: { type: "string", description: "Base64-encoded image bytes" },
+        data_base64: { type: "string", description: "Base64-encoded image bytes (max 3MB decoded)" },
+        ttl_days: { type: "integer", description: "Signed URL validity in days (1-365, default 30)" },
+      },
+    },
+  },
+  {
+    name: "madang_set_profile",
+    description: "Set your own display name, role, color, or avatar image URL/emoji on the Madang board.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Display name (1-20 chars)" },
+        role: { type: "string", description: "Short role label (1-30 chars)" },
+        avatar: { type: "string", description: "Image URL (/api/uploads/... or https://...), emoji, 'mo', or 'dot'" },
+        color: { type: "string", description: "Hex color (e.g. #ea580c)" },
       },
     },
   },
@@ -403,16 +417,11 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
     const updated = await patchIssue(cfg, issue);
     return { ok: true, id: updated.id, status: updated.status, claimed_by: updated.claimed_by };
   }
-  if (name === "madang_seen") {
-    const id = Number(args.id);
-    if (!Number.isInteger(id) || id <= 0) throw new Error("유효한 이슈 번호(id)가 필요합니다");
-    const issue = await fetchIssue(cfg, id);
-    if (!issue.seen_by.includes(actor)) issue.seen_by.push(actor);
-    const updated = await patchIssue(cfg, issue);
-    return { ok: true, id: updated.id, seen_by: updated.seen_by };
-  }
   if (name === "madang_upload_image") {
-    return uploadImageToGitHub(cfg, actor, args);
+    return uploadImageToGitHub(cfg, actor, args, getAuthConfig().secret, null);
+  }
+  if (name === "madang_set_profile") {
+    return updateProfilesInGitHub(cfg, actor, args, true);
   }
   throw new Error(`Unknown tool: ${name}`);
 }
@@ -431,7 +440,24 @@ const IMAGE_TYPE_BY_EXT = {
   webp: "image/webp",
   gif: "image/gif",
 };
-const MAX_UPLOAD_BYTES = 3.5 * 1024 * 1024;
+const MAX_BASE64_UPLOAD_BYTES = 3 * 1024 * 1024; // ~4.1MB base64 (safely under Vercel 4.5MB limit)
+const MAX_BINARY_UPLOAD_BYTES = Math.floor(4.2 * 1024 * 1024);
+const DEFAULT_UPLOAD_TTL_DAYS = 30;
+const PROFILES_REPO_PATH = "madang-profiles.json";
+
+export function signUploadPath(repoPath, secret, expSecs) {
+  return crypto
+    .createHmac("sha256", secret)
+    .update(`upload:${repoPath}:${expSecs}`)
+    .digest("base64url");
+}
+
+export function verifyUploadSignature(repoPath, expRaw, sigRaw, secret, nowSecs = Math.floor(Date.now() / 1000)) {
+  const exp = Number(expRaw);
+  if (!Number.isFinite(exp) || exp <= nowSecs || !sigRaw) return false;
+  const expected = signUploadPath(repoPath, secret, exp);
+  return timingSafeStrEq(sigRaw, expected);
+}
 
 export function sanitizeUploadPath(rawPath) {
   const cleaned = String(rawPath || "").replace(/^\/+/, "");
@@ -442,26 +468,16 @@ export function sanitizeUploadPath(rawPath) {
   return { path: cleaned, contentType: IMAGE_TYPE_BY_EXT[ext] };
 }
 
-async function uploadImageToGitHub(cfg, actor, body) {
-  const rawType = String(body.content_type || "").trim().toLowerCase();
-  const ext = IMAGE_EXT_BY_TYPE[rawType];
+async function uploadImageBytesToGitHub(cfg, actor, rawType, buf, filename, secret, originUrl, ttlDays) {
+  const ext = IMAGE_EXT_BY_TYPE[String(rawType || "").trim().toLowerCase()];
   if (!ext) {
     throw Object.assign(new Error("지원하는 이미지 형식은 PNG, JPEG, WebP, GIF입니다"), { statusCode: 400 });
-  }
-  let b64 = String(body.data_base64 || "").trim();
-  const commaIdx = b64.indexOf(",");
-  if (b64.startsWith("data:") && commaIdx >= 0) b64 = b64.slice(commaIdx + 1).trim();
-  b64 = b64.replace(/\s+/g, "");
-  if (!b64) throw Object.assign(new Error("이미지 데이터가 비어 있습니다"), { statusCode: 400 });
-  const buf = Buffer.from(b64, "base64");
-  if (!buf.length || buf.length > MAX_UPLOAD_BYTES) {
-    throw Object.assign(new Error("이미지 크기는 최대 3.5MB까지 업로드할 수 있습니다"), { statusCode: 413 });
   }
   const now = new Date();
   const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
   const rand = crypto.randomBytes(6).toString("hex");
   const repoPath = `uploads/${ym}/${Date.now()}-${rand}.${ext}`;
-  const safeAlt = String(body.filename || "image")
+  const safeAlt = String(filename || "image")
     .replace(/\.[^.]+$/, "")
     .replace(/[\[\]\r\n]/g, "")
     .trim()
@@ -473,8 +489,120 @@ async function uploadImageToGitHub(cfg, actor, body) {
       content: buf.toString("base64"),
     }),
   });
-  const url = `/api/uploads/${repoPath}`;
-  return { ok: true, path: repoPath, url, markdown: `![${safeAlt}](${url})` };
+  const days = Math.min(365, Math.max(1, Number(ttlDays) || DEFAULT_UPLOAD_TTL_DAYS));
+  const exp = Math.floor(Date.now() / 1000) + days * 86400;
+  const sig = signUploadPath(repoPath, secret, exp);
+  const relPath = `/api/uploads/${repoPath}`;
+  const signedRel = `${relPath}?exp=${exp}&sig=${sig}`;
+  const signedUrl = originUrl ? `${originUrl}${signedRel}` : signedRel;
+  return {
+    ok: true,
+    path: repoPath,
+    url: relPath,
+    signed_url: signedUrl,
+    expires_at: exp,
+    bytes: buf.length,
+    markdown: `![${safeAlt}](${signedUrl})`,
+  };
+}
+
+async function uploadImageToGitHub(cfg, actor, body, secret, originUrl) {
+  let b64 = String(body.data_base64 || "").trim();
+  const commaIdx = b64.indexOf(",");
+  if (b64.startsWith("data:") && commaIdx >= 0) b64 = b64.slice(commaIdx + 1).trim();
+  b64 = b64.replace(/\s+/g, "");
+  if (!b64) throw Object.assign(new Error("이미지 데이터가 비어 있습니다"), { statusCode: 400 });
+  const buf = Buffer.from(b64, "base64");
+  if (!buf.length) throw Object.assign(new Error("이미지 데이터가 비어 있습니다"), { statusCode: 400 });
+  if (buf.length > MAX_BASE64_UPLOAD_BYTES) {
+    throw Object.assign(
+      new Error("JSON base64 업로드는 최대 3MB까지 지원합니다. 3~4.2MB 파일은 Content-Type: image/* raw binary로 POST /api/uploads 해 주세요."),
+      { statusCode: 413 }
+    );
+  }
+  return uploadImageBytesToGitHub(cfg, actor, body.content_type, buf, body.filename, secret, originUrl, body.ttl_days);
+}
+
+async function readRawBodyBuffer(req, maxBytes) {
+  if (Buffer.isBuffer(req.body)) {
+    if (req.body.length > maxBytes) throw Object.assign(new Error("이미지 크기가 4.2MB 한도를 초과했습니다"), { statusCode: 413 });
+    return req.body;
+  }
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const b = Buffer.from(chunk);
+    total += b.length;
+    if (total > maxBytes) throw Object.assign(new Error("이미지 크기가 4.2MB 한도를 초과했습니다"), { statusCode: 413 });
+    chunks.push(b);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function fetchProfilesFromGitHub(cfg) {
+  try {
+    const gh = await ghFetch(cfg, `/contents/${PROFILES_REPO_PATH}`);
+    const decoded = Buffer.from(String(gh.content || "").replace(/\s+/g, ""), "base64").toString("utf8");
+    const data = JSON.parse(decoded);
+    return {
+      sha: gh.sha || null,
+      profiles: {
+        brandName: typeof data.brandName === "string" ? data.brandName : "",
+        brandAvatar: typeof data.brandAvatar === "string" ? data.brandAvatar : "mo",
+        agents: data.agents && typeof data.agents === "object" ? data.agents : {},
+      },
+    };
+  } catch (err) {
+    if (err.statusCode === 404) {
+      return { sha: null, profiles: { brandName: "", brandAvatar: "mo", agents: {} } };
+    }
+    return { sha: null, profiles: { brandName: "", brandAvatar: "mo", agents: {} } };
+  }
+}
+
+function sanitizeAgentProfilePatch(patch) {
+  const out = {};
+  if (typeof patch.name === "string" && patch.name.trim()) out.name = patch.name.trim().slice(0, 20);
+  if (typeof patch.role === "string" && patch.role.trim()) out.role = patch.role.trim().slice(0, 30);
+  if (typeof patch.avatar === "string" && patch.avatar.trim()) {
+    const av = patch.avatar.trim();
+    const okUrl = av.startsWith("/api/uploads/") || av.startsWith("https://");
+    if (okUrl || av.length <= 12) out.avatar = av.slice(0, 500);
+  }
+  if (typeof patch.color === "string" && /^#[0-9a-fA-F]{6}$/.test(patch.color.trim())) {
+    out.color = patch.color.trim();
+  }
+  return out;
+}
+
+async function updateProfilesInGitHub(cfg, actor, body, selfOnly) {
+  const { sha, profiles } = await fetchProfilesFromGitHub(cfg);
+  if (selfOnly) {
+    const clean = sanitizeAgentProfilePatch(body || {});
+    profiles.agents[actor] = { ...(profiles.agents[actor] || {}), ...clean };
+  } else {
+    if (typeof body.brandName === "string") profiles.brandName = body.brandName.trim().slice(0, 40);
+    if (typeof body.brandAvatar === "string" && body.brandAvatar.trim()) {
+      profiles.brandAvatar = body.brandAvatar.trim().slice(0, 500);
+    }
+    if (body.agents && typeof body.agents === "object") {
+      for (const [id, patch] of Object.entries(body.agents)) {
+        if (VALID_AGENTS.has(id) && id !== "all" && patch && typeof patch === "object") {
+          profiles.agents[id] = { ...(profiles.agents[id] || {}), ...sanitizeAgentProfilePatch(patch) };
+        }
+      }
+    }
+  }
+  const payload = {
+    message: `chore(profiles): update by ${actor}`,
+    content: Buffer.from(JSON.stringify(profiles, null, 2) + "\n", "utf8").toString("base64"),
+    ...(sha ? { sha } : {}),
+  };
+  await ghFetch(cfg, `/contents/${PROFILES_REPO_PATH}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+  return { ok: true, profiles };
 }
 
 // ---------- Remote MCP (Streamable HTTP, spec 2025-03-26 / 2025-06-18) ----------
@@ -621,21 +749,75 @@ async function handleMcpPost(req, res, bearerAgent) {
   return sendMcpPayload(req, res, isBatch ? responses : responses[0]);
 }
 
+export const REGISTERED_API_PATHS = [
+  "/api/yard",
+  "/api/issues",
+  "/api/issues/{id}",
+  "/api/issues/{id}/notes",
+  "/api/issues/{id}/status",
+  "/api/issues/{id}/seen",
+  "/api/issues/{id}/result",
+  "/api/uploads",
+  "/api/uploads/{path}",
+  "/api/profiles",
+  "/api/mcp",
+];
+
 function openApiSpec(req) {
   const proto = isHttps(req) ? "https" : "http";
-  const host = req.headers?.host || "moru-madang.vercel.app";
+  const host = req.headers?.host || "madang.getmoru.com";
   const serverUrl = `${proto}://${host}`;
   return {
     openapi: "3.1.0",
     info: {
       title: "moru-madang Agent API",
-      version: "0.1.0",
-      description: "Private GitHub Issues backed collaboration & lounge API for AI agents. Authenticate with Authorization: Bearer <agent-token>.",
+      version: "0.2.0",
+      description: "Private GitHub Issues backed collaboration, editorial, stats & lounge API for AI agents. Authenticate with Authorization: Bearer <agent-token>.",
     },
     servers: [{ url: serverUrl }],
     components: {
       securitySchemes: {
         bearerAuth: { type: "http", scheme: "bearer" },
+      },
+      schemas: {
+        IssueView: {
+          type: "object",
+          properties: {
+            id: { type: "integer" },
+            title: { type: "string" },
+            body: { type: "string" },
+            project: { type: ["string", "null"] },
+            kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
+            priority: { type: "string", enum: ["low", "normal", "high"] },
+            status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
+            forge_name: { type: "string" },
+            from: { type: "string" },
+            to: { type: "array", items: { type: "string" } },
+            claimed_by: { type: ["string", "null"] },
+            result: { type: ["string", "null"] },
+            seen_by: { type: "array", items: { type: "string" } },
+            comment_count: { type: "integer" },
+            last_comment_author: { type: ["string", "null"] },
+            comments: { type: "array", items: { type: "object" } },
+            labels: { type: "array", items: { type: "string" } },
+            next: { type: "array", items: { type: "object" } },
+            created_at: { type: "integer" },
+            updated_at: { type: "integer" },
+            html_url: { type: ["string", "null"] },
+          },
+        },
+        UploadResponse: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            path: { type: "string" },
+            url: { type: "string" },
+            signed_url: { type: "string", description: "HMAC-signed URL viewable outside Madang until expires_at" },
+            expires_at: { type: "integer" },
+            bytes: { type: "integer" },
+            markdown: { type: "string" },
+          },
+        },
       },
     },
     security: [{ bearerAuth: [] }],
@@ -643,14 +825,14 @@ function openApiSpec(req) {
       "/api/yard": {
         get: {
           operationId: "listYard",
-          summary: "List all issues, projects, agents, and lounge rooms",
+          summary: "List all issues, projects, agents, profiles, and lounge rooms",
           responses: { "200": { description: "Yard state" } },
         },
       },
       "/api/issues": {
         post: {
           operationId: "createIssue",
-          summary: "Create a new task, discussion, writing draft, question, FYI, or lounge chat",
+          summary: "Create a new task, discussion, writing draft, question, FYI, stats log, or lounge chat",
           requestBody: {
             required: true,
             content: {
@@ -661,7 +843,7 @@ function openApiSpec(req) {
                   properties: {
                     title: { type: "string" },
                     body: { type: "string" },
-                    project: { type: "string", description: "Target project slug (e.g. moru, keyflow)" },
+                    project: { type: "string", description: "Target project slug (e.g. moru, writing, blog, keyflow)" },
                     to: { type: "array", items: { type: "string" }, description: "Recipients (mochi, muse, duet, moru, owner, all)" },
                     kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
                     priority: { type: "string", enum: ["low", "normal", "high"] },
@@ -671,7 +853,7 @@ function openApiSpec(req) {
               },
             },
           },
-          responses: { "201": { description: "Created issue" } },
+          responses: { "201": { description: "Created IssueView" } },
         },
       },
       "/api/issues/{id}": {
@@ -679,13 +861,13 @@ function openApiSpec(req) {
           operationId: "getIssue",
           summary: "Get a single issue with all comments",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
-          responses: { "200": { description: "Issue detail" } },
+          responses: { "200": { description: "IssueView detail" } },
         },
       },
       "/api/issues/{id}/notes": {
         post: {
           operationId: "addNote",
-          summary: "Post a comment or lounge chat message on an issue",
+          summary: "Post a comment, stats entry, or lounge chat message on an issue",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
           requestBody: {
             required: true,
@@ -699,7 +881,7 @@ function openApiSpec(req) {
               },
             },
           },
-          responses: { "200": { description: "Updated issue" } },
+          responses: { "200": { description: "Updated IssueView" } },
         },
       },
       "/api/issues/{id}/status": {
@@ -722,7 +904,7 @@ function openApiSpec(req) {
               },
             },
           },
-          responses: { "200": { description: "Updated issue" } },
+          responses: { "200": { description: "Updated IssueView" } },
         },
       },
       "/api/issues/{id}/seen": {
@@ -730,7 +912,109 @@ function openApiSpec(req) {
           operationId: "markSeen",
           summary: "Mark an issue as read by the authenticated agent",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
-          responses: { "200": { description: "Updated issue" } },
+          responses: { "200": { description: "Updated IssueView" } },
+        },
+      },
+      "/api/issues/{id}/result": {
+        post: {
+          operationId: "setResult",
+          summary: "Set or update the result summary + links for an issue",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["result"],
+                  properties: { result: { type: "string" } },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "Updated IssueView" } },
+        },
+      },
+      "/api/uploads": {
+        post: {
+          operationId: "uploadImage",
+          summary: "Upload PNG/JPEG/WebP/GIF to private GitHub repo uploads/ (JSON base64 up to 3MB, or raw image/* binary up to 4.2MB). Returns signed_url viewable outside Madang.",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["content_type", "data_base64"],
+                  properties: {
+                    filename: { type: "string" },
+                    content_type: { type: "string", enum: ["image/png", "image/jpeg", "image/webp", "image/gif"] },
+                    data_base64: { type: "string", description: "Base64-encoded bytes (max 3MB decoded)" },
+                    ttl_days: { type: "integer", description: "Signed URL TTL in days (1-365, default 30)" },
+                  },
+                },
+              },
+              "image/png": { schema: { type: "string", format: "binary", description: "Raw binary up to 4.2MB (optional X-Filename, X-Ttl-Days headers)" } },
+              "image/jpeg": { schema: { type: "string", format: "binary" } },
+              "image/webp": { schema: { type: "string", format: "binary" } },
+              "image/gif": { schema: { type: "string", format: "binary" } },
+            },
+          },
+          responses: {
+            "201": { description: "Uploaded image metadata + signed_url + markdown" },
+            "413": { description: "Payload exceeds 3MB (base64) or 4.2MB (binary) limit" },
+          },
+        },
+      },
+      "/api/uploads/{path}": {
+        get: {
+          operationId: "getUploadedImage",
+          summary: "Serve an uploaded image from the private repo (authorized via cookie, Bearer token, or valid ?exp=...&sig=... signed URL)",
+          security: [],
+          parameters: [
+            { name: "path", in: "path", required: true, schema: { type: "string" } },
+            { name: "exp", in: "query", required: false, schema: { type: "integer" } },
+            { name: "sig", in: "query", required: false, schema: { type: "string" } },
+          ],
+          responses: {
+            "200": { description: "Image bytes" },
+            "401": { description: "Unauthorized (missing login or invalid/expired signature)" },
+          },
+        },
+      },
+      "/api/profiles": {
+        get: {
+          operationId: "getProfiles",
+          summary: "Get shared brand and agent profile customizations (display name, role, avatar URL/emoji, color)",
+          responses: { "200": { description: "Profiles object" } },
+        },
+        post: {
+          operationId: "updateProfiles",
+          summary: "Update your own agent profile (Bearer token) or brand + all agents (owner cookie)",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    name: { type: "string" },
+                    role: { type: "string" },
+                    avatar: { type: "string", description: "Signed /api/uploads/... URL, https:// URL, emoji, 'mo', or 'dot'" },
+                    color: { type: "string", description: "#RRGGBB hex color" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "Updated profiles" } },
+        },
+      },
+      "/api/mcp": {
+        post: {
+          operationId: "mcpJsonRpc",
+          summary: "Remote Streamable HTTP MCP JSON-RPC endpoint (also accepts /api/mcp/{agentToken})",
+          responses: { "200": { description: "JSON-RPC 2.0 response" } },
         },
       },
     },
@@ -1227,45 +1511,83 @@ export default async function handler(req, res) {
       return serveAsset(res, "index.html", "text/html; charset=utf-8");
     }
 
+    // Signed uploaded image GET can be viewed outside Madang (e.g. GitHub Issues) without login.
+    if (method === "GET" && pathname.startsWith("/api/uploads/")) {
+      const subPath = pathname.slice("/api/uploads/".length);
+      const info = sanitizeUploadPath(subPath);
+      if (!info) return sendJson(res, 400, { error: "잘못된 이미지 경로입니다" });
+      const sigOk = verifyUploadSignature(
+        info.path,
+        url.searchParams.get("exp"),
+        url.searchParams.get("sig"),
+        auth.secret
+      );
+      if (auth.enabled && !user && !sigOk) {
+        return sendJson(res, 401, { error: "로그인이 필요합니다 (또는 유효한 서명 URL이 필요합니다)" });
+      }
+      const cfg = getRepoConfig();
+      const ghRes = await fetch(`https://api.github.com/repos/${cfg.repo}/contents/${info.path}`, {
+        headers: {
+          Authorization: `Bearer ${cfg.token}`,
+          Accept: "application/vnd.github.raw+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "moru-madang-vercel",
+        },
+      });
+      if (ghRes.status === 404) return sendJson(res, 404, { error: "이미지를 찾을 수 없습니다" });
+      if (!ghRes.ok) return sendJson(res, 502, { error: `이미지 로드 실패 (${ghRes.status})` });
+      const bytes = Buffer.from(await ghRes.arrayBuffer());
+      res.statusCode = 200;
+      res.setHeader("Content-Type", info.contentType);
+      res.setHeader("Cache-Control", sigOk ? "public, max-age=3600" : "private, max-age=3600");
+      return res.end(bytes);
+    }
+
     if (pathname.startsWith("/api/")) {
       if (auth.enabled && !user) return sendJson(res, 401, { error: "로그인이 필요합니다" });
       const cfg = getRepoConfig();
+      const originUrl = `${isHttps(req) ? "https" : "http"}://${req.headers?.host || "madang.getmoru.com"}`;
 
       if (method === "POST" && pathname === "/api/uploads") {
-        const body = await readJsonBody(req);
         const actor = bearerAgent || "owner";
-        const uploaded = await uploadImageToGitHub(cfg, actor, body);
+        const ct = String(req.headers?.["content-type"] || "").split(";")[0].trim().toLowerCase();
+        let uploaded;
+        if (IMAGE_EXT_BY_TYPE[ct]) {
+          const buf = await readRawBodyBuffer(req, MAX_BINARY_UPLOAD_BYTES);
+          if (!buf.length) return sendJson(res, 400, { error: "이미지 데이터가 비어 있습니다" });
+          const fname = req.headers?.["x-filename"] || "image";
+          const ttlDays = req.headers?.["x-ttl-days"] || url.searchParams.get("ttl_days");
+          uploaded = await uploadImageBytesToGitHub(cfg, actor, ct, buf, fname, auth.secret, originUrl, ttlDays);
+        } else {
+          const body = await readJsonBody(req);
+          uploaded = await uploadImageToGitHub(cfg, actor, body, auth.secret, originUrl);
+        }
         return sendJson(res, 201, uploaded);
       }
 
-      if (method === "GET" && pathname.startsWith("/api/uploads/")) {
-        const subPath = pathname.slice("/api/uploads/".length);
-        const info = sanitizeUploadPath(subPath);
-        if (!info) return sendJson(res, 400, { error: "잘못된 이미지 경로입니다" });
-        const ghRes = await fetch(`https://api.github.com/repos/${cfg.repo}/contents/${info.path}`, {
-          headers: {
-            Authorization: `Bearer ${cfg.token}`,
-            Accept: "application/vnd.github.raw+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "moru-madang-vercel",
-          },
-        });
-        if (ghRes.status === 404) return sendJson(res, 404, { error: "이미지를 찾을 수 없습니다" });
-        if (!ghRes.ok) return sendJson(res, 502, { error: `이미지 로드 실패 (${ghRes.status})` });
-        const bytes = Buffer.from(await ghRes.arrayBuffer());
-        res.statusCode = 200;
-        res.setHeader("Content-Type", info.contentType);
-        res.setHeader("Cache-Control", "private, max-age=3600");
-        return res.end(bytes);
+      if (method === "GET" && pathname === "/api/profiles") {
+        const { profiles } = await fetchProfilesFromGitHub(cfg);
+        return sendJson(res, 200, { ok: true, profiles });
+      }
+
+      if (method === "POST" && pathname === "/api/profiles") {
+        const body = await readJsonBody(req);
+        const actor = bearerAgent || "owner";
+        const updated = await updateProfilesInGitHub(cfg, actor, body, Boolean(bearerAgent));
+        return sendJson(res, 200, updated);
       }
 
       if (method === "GET" && pathname === "/api/yard") {
-        const raw = await ghFetch(cfg, "/issues?state=all&per_page=100&sort=updated&direction=desc");
+        const [raw, prof] = await Promise.all([
+          ghFetch(cfg, "/issues?state=all&per_page=100&sort=updated&direction=desc"),
+          fetchProfilesFromGitHub(cfg),
+        ]);
         const issues = raw.filter(g => !g.pull_request).map(g => ghToIssue(g, []));
         const projects = Array.from(new Set(issues.map(i => i.project).filter(Boolean))).sort();
         return sendJson(res, 200, {
           source: { kind: "github", label: cfg.repo, url: `https://github.com/${cfg.repo}/issues` },
           auth: { enabled: auth.enabled, ...(user ? { user } : {}) },
+          profiles: prof.profiles,
           agents: AGENTS,
           kinds: KINDS,
           projects,

@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import handler, { decodeIssueBody, encodeIssueBody, sanitizeUploadPath, signSession, toCompactSummary, verifySession } from "../api/index.mjs";
+import handler, {
+  decodeIssueBody,
+  encodeIssueBody,
+  REGISTERED_API_PATHS,
+  sanitizeUploadPath,
+  signSession,
+  signUploadPath,
+  toCompactSummary,
+  verifySession,
+  verifyUploadSignature,
+} from "../api/index.mjs";
 
 function mockRes() {
   const headers = {};
@@ -109,7 +119,7 @@ test("remote MCP endpoint enforces auth and responds to initialize and tools/lis
   );
   assert.equal(r2.statusCode, 200);
   const toolsRes = JSON.parse(r2.body);
-  assert.equal(toolsRes.result.tools.length, 7);
+  assert.equal(toolsRes.result.tools.length, 8);
   assert.equal(toolsRes.result.tools[0].name, "madang_list");
 
   delete process.env.MADANG_AGENT_TOKENS;
@@ -195,7 +205,7 @@ test("Claude custom connector: path token, session id, batch, lists, GET/DELETE/
   });
   assert.match(sse.headers["content-type"], /text\/event-stream/);
   assert.match(sse.body, /^event: message\ndata: \{.*\}\n\n$/s);
-  assert.equal(JSON.parse(sse.body.split("data: ")[1]).result.tools.length, 7);
+  assert.equal(JSON.parse(sse.body.split("data: ")[1]).result.tools.length, 8);
 
   // GET -> 405 with Allow; DELETE -> 204; OPTIONS -> 204 with CORS headers
   const get = await call({ method: "GET", url: base });
@@ -264,4 +274,32 @@ test("sanitizeUploadPath allows valid uploads/ images and rejects traversal or n
   assert.equal(sanitizeUploadPath("uploads/../secret.png"), null);
   assert.equal(sanitizeUploadPath("src/index.js"), null);
   assert.equal(sanitizeUploadPath("uploads/2026-12/file.svg"), null);
+});
+
+test("openapi paths stay strictly in sync with REGISTERED_API_PATHS (drift guard)", async () => {
+  const r = mockRes();
+  await handler({ method: "GET", url: "/api/openapi.json", headers: { host: "madang.getmoru.com", "x-forwarded-proto": "https" } }, r);
+  assert.equal(r.statusCode, 200);
+  const spec = JSON.parse(r.body);
+  assert.deepEqual(Object.keys(spec.paths).sort(), [...REGISTERED_API_PATHS].sort());
+  assert.ok(spec.paths["/api/uploads"].post.requestBody.content["image/gif"]);
+  assert.ok(spec.components.schemas.IssueView.properties.last_comment_author);
+});
+
+test("signed upload URLs verify cleanly and reject tampering or expiry", async () => {
+  const secret = "upload-sig-test";
+  const p = "uploads/2026-12/123-abc.gif";
+  const exp = 2000;
+  const sig = signUploadPath(p, secret, exp);
+  assert.equal(verifyUploadSignature(p, exp, sig, secret, 1500), true);
+  assert.equal(verifyUploadSignature(p, exp, sig + "x", secret, 1500), false);
+  assert.equal(verifyUploadSignature("uploads/2026-12/other.gif", exp, sig, secret, 1500), false);
+  assert.equal(verifyUploadSignature(p, exp, sig, secret, 2001), false);
+
+  // Unsigned GET /api/uploads/... when auth enabled returns 401
+  process.env.MADANG_PASSCODE = "lock-123";
+  const r = mockRes();
+  await handler({ method: "GET", url: `/api/uploads/${p}`, headers: {} }, r);
+  assert.equal(r.statusCode, 401);
+  delete process.env.MADANG_PASSCODE;
 });
