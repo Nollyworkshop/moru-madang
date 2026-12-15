@@ -78,15 +78,15 @@ impl FromStr for Agent {
 
 /// GitHub 로그인으로 참여자를 알아보는 표.
 ///
-/// 로컬 JSON에서는 `from`을 스스로 적지만, GitHub 이슈가 본체가 되면
-/// 이슈를 쓴 GitHub 계정으로 신원을 정한다. 남의 이름으로 맡길 수 없다.
-/// 지금 아는 것은 `taehwandev` → `owner`뿐이고, 다른 에이전트의 GitHub
-/// 계정은 확인되는 대로 여기에 채운다.
+/// `MADANG_OWNER_GITHUB_LOGIN` 환경 변수가 설정되어 있으면 그 계정을 `owner`로 인식한다.
 pub fn agent_for_github_login(login: &str) -> Option<Agent> {
-    match login.trim().to_ascii_lowercase().as_str() {
-        "taehwandev" => Some(Agent::Owner),
-        _ => None,
+    let lower = login.trim().to_ascii_lowercase();
+    if let Ok(owner) = std::env::var("MADANG_OWNER_GITHUB_LOGIN") {
+        if !owner.trim().is_empty() && lower == owner.trim().to_ascii_lowercase() {
+            return Some(Agent::Owner);
+        }
     }
+    None
 }
 
 /// 일감(이슈) 상태. 대장간 앞 마당의 작업 흐름을 따른다.

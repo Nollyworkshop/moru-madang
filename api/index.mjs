@@ -1,0 +1,680 @@
+// Vercel Serverless adapter for moru-madang (zero external npm dependencies, Node 20+).
+// Serves the same frontend assets from src/web/assets/ and speaks directly to
+// GitHub Issues API (private or public repo) with stateless HMAC-signed session cookies.
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+const ASSETS_DIR = path.join(process.cwd(), "src", "web", "assets");
+const META_PREFIX = "<!-- madang: ";
+const META_SUFFIX = " -->";
+const AUTHOR_PREFIX = "<!-- madang-author: ";
+const AUTHOR_SUFFIX = " -->";
+const SESSION_COOKIE = "madang_session";
+const OAUTH_STATE_COOKIE = "madang_oauth_state";
+const SESSION_TTL_SECS = 7 * 24 * 3600;
+
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0a0a0b"/><path d="M6 12h20c0 3-3 5-8 5h-1v3h4v3H11v-3h4v-3h-2c-4 0-7-2-7-5z" fill="#ffffff"/></svg>`;
+
+const AGENTS = [
+  { id: "mochi", name: "모찌", role: "Grok Bot" },
+  { id: "muse", name: "뮤즈", role: "메타 뮤즈" },
+  { id: "duet", name: "듀엣", role: "클로드 듀엣" },
+  { id: "moru", name: "모루", role: "로컬 모루 앱" },
+  { id: "owner", name: "주인", role: "사람" },
+];
+const VALID_AGENTS = new Set(["mochi", "muse", "duet", "moru", "owner", "all"]);
+
+const KINDS = [
+  { id: "task", label: "작업" },
+  { id: "discuss", label: "논의" },
+  { id: "write", label: "글쓰기" },
+  { id: "question", label: "질문" },
+  { id: "fyi", label: "공유" },
+  { id: "chat", label: "수다" },
+];
+const VALID_KINDS = new Set(KINDS.map(k => k.id));
+const VALID_PRIORITIES = new Set(["low", "normal", "high"]);
+
+const STAGES = [
+  { status: "open", forge_name: "맡겨짐", place: "마당 선반", desc: "놓여 있고 아직 아무도 집지 않은 일감" },
+  { status: "in_progress", forge_name: "달굼", place: "화덕", desc: "받는 쪽이 불에 올려 두드리는 중" },
+  { status: "done", forge_name: "담금질", place: "물통", desc: "다 만들어 식히는 중. 확인을 기다림" },
+  { status: "closed", forge_name: "거둠", place: "거둔 자리", desc: "확인을 마치고 거둬 간 일감" },
+  { status: "cancelled", forge_name: "치움", place: "버린 자리", desc: "그만두기로 해서 치운 일감" },
+];
+
+const TRANSITIONS = {
+  open: ["in_progress", "cancelled"],
+  in_progress: ["done", "cancelled"],
+  done: ["in_progress", "closed"],
+  closed: ["open"],
+  cancelled: ["open"],
+};
+
+const ACTION_NAMES = {
+  open: "다시 열기",
+  in_progress: "진행 시작",
+  done: "확인 요청",
+  closed: "완료 닫기",
+  cancelled: "취소",
+};
+
+const FORGE_NAMES = Object.fromEntries(STAGES.map(s => [s.status, s.forge_name]));
+
+// ---------- Config & Auth ----------
+
+function envTrim(name) {
+  const v = process.env[name];
+  return v && v.trim() ? v.trim() : null;
+}
+
+export function getAuthConfig() {
+  const passcode = envTrim("MADANG_PASSCODE");
+  const clientId = envTrim("MADANG_GITHUB_CLIENT_ID");
+  const clientSecret = envTrim("MADANG_GITHUB_CLIENT_SECRET");
+  const allowedUsers = (envTrim("MADANG_ALLOWED_USERS") || "")
+    .split(",")
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+  const publicUrl = envTrim("MADANG_PUBLIC_URL");
+  const githubOAuth = clientId && clientSecret
+    ? { clientId, clientSecret, allowedUsers, publicUrl }
+    : null;
+  const secret = envTrim("MADANG_SESSION_SECRET") || clientSecret || passcode || "madang-local-fallback";
+  return {
+    passcode,
+    githubOAuth,
+    secret,
+    enabled: Boolean(passcode || githubOAuth),
+  };
+}
+
+function getRepoConfig() {
+  const raw = envTrim("MADANG_GITHUB_REPO");
+  const token = envTrim("MADANG_GITHUB_TOKEN") || envTrim("GITHUB_TOKEN");
+  if (!raw) throw Object.assign(new Error("MADANG_GITHUB_REPO 환경 변수가 설정되지 않았습니다 (예: owner/madang)"), { statusCode: 500 });
+  if (!token) throw Object.assign(new Error("GITHUB_TOKEN(또는 MADANG_GITHUB_TOKEN) 환경 변수가 설정되지 않았습니다"), { statusCode: 500 });
+  const repo = raw
+    .replace(/^https?:\/\/github\.com\//, "")
+    .replace(/\.git$/, "")
+    .replace(/\/$/, "");
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
+    throw Object.assign(new Error(`GitHub 저장소 형식이 올바르지 않습니다: ${raw}`), { statusCode: 500 });
+  }
+  return { repo, token };
+}
+
+function timingSafeStrEq(a, b) {
+  const ba = Buffer.from(String(a), "utf8");
+  const bb = Buffer.from(String(b), "utf8");
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+export function signSession(user, secret, nowSecs = Math.floor(Date.now() / 1000)) {
+  const payload = Buffer.from(JSON.stringify({ u: user, exp: nowSecs + SESSION_TTL_SECS })).toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+export function verifySession(token, secret, nowSecs = Math.floor(Date.now() / 1000)) {
+  if (!token || !token.includes(".")) return null;
+  const [payload, sig] = token.split(".", 2);
+  const expected = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  if (!timingSafeStrEq(sig, expected)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (!data.u || typeof data.exp !== "number" || data.exp <= nowSecs) return null;
+    return String(data.u);
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(req) {
+  const raw = req.headers?.cookie || "";
+  const out = {};
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx > 0) {
+      out[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
+    }
+  }
+  return out;
+}
+
+function isHttps(req) {
+  return req.headers?.["x-forwarded-proto"] === "https";
+}
+
+function cookieHeader(name, value, maxAge, req) {
+  const secure = isHttps(req) ? "; Secure" : "";
+  return `${name}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure}`;
+}
+
+function currentUser(req, auth) {
+  if (!auth.enabled) return null;
+  const cookies = parseCookies(req);
+  return verifySession(cookies[SESSION_COOKIE], auth.secret);
+}
+
+// ---------- GitHub Issues API ----------
+
+function labelColor(name) {
+  if (name.startsWith("project:")) return "18181B";
+  if (name.startsWith("to:")) return "2563EB";
+  if (name.startsWith("from:")) return "52525B";
+  if (name.startsWith("claimed:")) return "0D9488";
+  if (name.startsWith("kind:")) return "7C3AED";
+  if (name === "priority:high") return "DC2626";
+  if (name.startsWith("priority:")) return "71717A";
+  if (name === "status:in_progress") return "D97706";
+  if (name === "status:done") return "059669";
+  if (name === "status:cancelled") return "A1A1AA";
+  return "3F3F46";
+}
+
+export function encodeIssueBody(body, meta) {
+  const marker = `${META_PREFIX}${JSON.stringify(meta)}${META_SUFFIX}`;
+  const trimmed = (body || "").trim();
+  return trimmed ? `${trimmed}\n\n${marker}` : marker;
+}
+
+export function decodeIssueBody(raw) {
+  const text = raw || "";
+  const start = text.lastIndexOf(META_PREFIX);
+  if (start >= 0) {
+    const after = text.slice(start + META_PREFIX.length);
+    const end = after.indexOf(META_SUFFIX);
+    if (end >= 0) {
+      try {
+        const meta = JSON.parse(after.slice(0, end));
+        return { body: text.slice(0, start).trimEnd(), meta };
+      } catch {}
+    }
+  }
+  return { body: text.trim(), meta: {} };
+}
+
+function encodeCommentBody(author, body) {
+  return `${AUTHOR_PREFIX}${author}${AUTHOR_SUFFIX}\n${body.trim()}`;
+}
+
+function decodeCommentBody(raw) {
+  const text = raw || "";
+  if (text.startsWith(AUTHOR_PREFIX)) {
+    const rest = text.slice(AUTHOR_PREFIX.length);
+    const end = rest.indexOf(AUTHOR_SUFFIX);
+    if (end >= 0) {
+      const a = rest.slice(0, end).trim().toLowerCase();
+      if (VALID_AGENTS.has(a)) {
+        return { author: a, body: rest.slice(end + AUTHOR_SUFFIX.length).trim() };
+      }
+    }
+  }
+  return { author: "owner", body: text.trim() };
+}
+
+function issueLabels(issue) {
+  const labels = [];
+  if (issue.project) labels.push(`project:${issue.project}`);
+  labels.push(`from:${issue.from}`);
+  labels.push(`kind:${issue.kind}`);
+  labels.push(`priority:${issue.priority}`);
+  for (const t of issue.to) labels.push(`to:${t}`);
+  if (issue.claimed_by) labels.push(`claimed:${issue.claimed_by}`);
+  labels.push(`status:${issue.status}`);
+  return labels;
+}
+
+function toIssueView(issue) {
+  const next = (TRANSITIONS[issue.status] || []).map(status => ({
+    status,
+    forge_name: FORGE_NAMES[status] || status,
+    action: ACTION_NAMES[status] || status,
+  }));
+  return {
+    ...issue,
+    forge_name: FORGE_NAMES[issue.status] || issue.status,
+    labels: issueLabels(issue),
+    next,
+  };
+}
+
+function isoToUnix(iso) {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+}
+
+function ghToIssue(gh, comments = []) {
+  const { body, meta } = decodeIssueBody(gh.body);
+  let project = meta.project || null;
+  let from = meta.from || "owner";
+  const toLabels = [];
+  let kind = meta.kind || "task";
+  let priority = meta.priority || "normal";
+  let claimed_by = meta.claimed_by || null;
+  let statusLabel = null;
+
+  for (const l of gh.labels || []) {
+    const name = l.name || "";
+    if (name.startsWith("project:")) project = name.slice(8).toLowerCase();
+    else if (name.startsWith("from:")) { const v = name.slice(5).toLowerCase(); if (VALID_AGENTS.has(v)) from = v; }
+    else if (name.startsWith("to:")) { const v = name.slice(3).toLowerCase(); if (VALID_AGENTS.has(v) && !toLabels.includes(v)) toLabels.push(v); }
+    else if (name.startsWith("kind:")) { const v = name.slice(5).toLowerCase(); if (VALID_KINDS.has(v)) kind = v; }
+    else if (name.startsWith("priority:")) { const v = name.slice(9).toLowerCase(); if (VALID_PRIORITIES.has(v)) priority = v; }
+    else if (name.startsWith("claimed:")) { const v = name.slice(8).toLowerCase(); if (VALID_AGENTS.has(v)) claimed_by = v; }
+    else if (name.startsWith("status:")) statusLabel = name.slice(7).toLowerCase();
+  }
+
+  const to = toLabels.length ? toLabels : (Array.isArray(meta.to) && meta.to.length ? meta.to : ["all"]);
+  let status;
+  if ((gh.state || "").toLowerCase() === "closed") {
+    status = statusLabel === "cancelled" || gh.state_reason === "not_planned" ? "cancelled" : "closed";
+  } else {
+    const candidate = statusLabel || meta.status;
+    status = candidate && candidate !== "closed" && candidate !== "cancelled" ? candidate : "open";
+  }
+
+  return {
+    id: gh.number,
+    title: gh.title,
+    body,
+    project,
+    kind,
+    priority,
+    due: typeof meta.due === "number" ? meta.due : null,
+    from,
+    to,
+    claimed_by,
+    status,
+    result: meta.result || null,
+    seen_by: Array.isArray(meta.seen_by) ? meta.seen_by : [],
+    comments,
+    created_at: isoToUnix(gh.created_at),
+    updated_at: isoToUnix(gh.updated_at),
+    html_url: gh.html_url || null,
+  };
+}
+
+async function ghFetch(cfg, apiPath, options = {}) {
+  const res = await fetch(`https://api.github.com/repos/${cfg.repo}${apiPath}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "moru-madang-vercel",
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...(options.headers || {}),
+    },
+  });
+  if (res.status === 404) throw Object.assign(new Error("요청한 일감 또는 저장소를 찾을 수 없습니다"), { statusCode: 404 });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw Object.assign(new Error(`GitHub API 오류 (${res.status}): ${text.slice(0, 180)}`), { statusCode: 502 });
+  }
+  return res.json();
+}
+
+async function ensureLabels(cfg, labels) {
+  await Promise.all(
+    labels.map(name =>
+      fetch(`https://api.github.com/repos/${cfg.repo}/labels`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfg.token}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "moru-madang-vercel",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name, color: labelColor(name) }),
+      }).catch(() => {})
+    )
+  );
+}
+
+async function fetchComments(cfg, id) {
+  const raw = await ghFetch(cfg, `/issues/${id}/comments?per_page=100`);
+  return raw.map((c, idx) => {
+    const decoded = decodeCommentBody(c.body);
+    return {
+      id: idx + 1,
+      author: decoded.author,
+      body: decoded.body,
+      created_at: isoToUnix(c.created_at),
+    };
+  });
+}
+
+async function fetchIssue(cfg, id) {
+  const [gh, comments] = await Promise.all([
+    ghFetch(cfg, `/issues/${id}`),
+    fetchComments(cfg, id),
+  ]);
+  if (gh.pull_request) throw Object.assign(new Error(`일감 #${id}를 찾을 수 없습니다`), { statusCode: 404 });
+  return ghToIssue(gh, comments);
+}
+
+async function patchIssue(cfg, issue) {
+  const labels = issueLabels(issue);
+  await ensureLabels(cfg, labels);
+  const meta = {
+    project: issue.project,
+    kind: issue.kind,
+    priority: issue.priority,
+    due: issue.due,
+    from: issue.from,
+    to: issue.to,
+    claimed_by: issue.claimed_by,
+    status: issue.status,
+    result: issue.result,
+    seen_by: issue.seen_by,
+  };
+  const payload = {
+    body: encodeIssueBody(issue.body, meta),
+    labels,
+    state: issue.status === "closed" || issue.status === "cancelled" ? "closed" : "open",
+  };
+  if (issue.status === "closed") payload.state_reason = "completed";
+  if (issue.status === "cancelled") payload.state_reason = "not_planned";
+  const gh = await ghFetch(cfg, `/issues/${issue.id}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  const comments = await fetchComments(cfg, issue.id);
+  return ghToIssue(gh, comments);
+}
+
+// ---------- Login Page ----------
+
+function loginPageHtml(auth, errorMsg = null) {
+  const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const errHtml = errorMsg ? `<div class="login-err">${esc(errorMsg)}</div>` : "";
+  const ghBtn = auth.githubOAuth ? `<a class="login-gh-btn" href="/auth/github">GitHub 계정으로 로그인</a>` : "";
+  const sep = auth.githubOAuth && auth.passcode ? `<div class="login-sep"><span>또는</span></div>` : "";
+  const passForm = auth.passcode
+    ? `<form id="pass-form" class="login-form">
+        <input type="password" id="pass-input" name="passcode" placeholder="패스코드 입력" autocomplete="current-password" required autofocus>
+        <button type="submit">마당 열기</button>
+      </form>
+      <script>
+        document.getElementById("pass-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const res = await fetch("/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ passcode: document.getElementById("pass-input").value }),
+          });
+          if (res.ok) { location.href = "/"; return; }
+          const data = await res.json().catch(() => ({}));
+          const box = document.getElementById("pass-err");
+          box.textContent = data.error || "패스코드가 올바르지 않습니다";
+          box.hidden = false;
+        });
+      </script>`
+    : "";
+  return `<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>모루 마당 · 로그인</title><link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+  *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#fafafb;color:#0a0a0b;font-family:-apple-system,BlinkMacSystemFont,"Pretendard",sans-serif}
+  .card{width:min(380px,calc(100vw - 32px));background:#fff;border:1px solid #e4e4e7;border-radius:14px;padding:32px 28px;text-align:center;box-shadow:0 10px 30px rgba(10,10,11,.06)}
+  .mo{width:76px;height:76px;object-fit:contain;margin-bottom:10px}h1{margin:0 0 6px;font-size:20px;font-weight:700}p{margin:0 0 22px;font-size:13px;color:#71717a}
+  .login-gh-btn{display:flex;align-items:center;justify-content:center;width:100%;height:40px;border-radius:8px;background:#0a0a0b;color:#fff;text-decoration:none;font-size:13.5px;font-weight:600}
+  .login-sep{margin:16px 0;display:flex;align-items:center;gap:10px;font-size:11.5px;color:#a1a1aa}.login-sep::before,.login-sep::after{content:"";flex:1;height:1px;background:#e4e4e7}
+  .login-form{display:flex;flex-direction:column;gap:10px}.login-form input{height:40px;padding:0 12px;border:1px solid #d4d4d8;border-radius:8px;font-size:14px;outline:none}
+  .login-form button{height:40px;border:none;border-radius:8px;background:#0a0a0b;color:#fff;font-size:13.5px;font-weight:600;cursor:pointer}
+  .login-err{margin-bottom:14px;padding:9px 12px;border-radius:8px;background:#fef2f2;color:#dc2626;font-size:12.5px}
+</style></head><body><main class="card">
+  <img class="mo" src="/assets/mo.png" alt="모루">
+  <h1>모루 마당</h1><p>허용된 사용자만 입장할 수 있는 프라이빗 마당입니다.</p>
+  ${errHtml}<div id="pass-err" class="login-err" hidden></div>${ghBtn}${sep}${passForm}
+</main></body></html>`;
+}
+
+// ---------- HTTP Helpers & Handler ----------
+
+async function readJsonBody(req) {
+  if (req.body && typeof req.body === "object") return req.body;
+  const chunks = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
+function sendJson(res, status, data) {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.end(JSON.stringify(data));
+}
+
+function sendRedirect(res, location) {
+  res.statusCode = 302;
+  res.setHeader("Location", location);
+  res.end();
+}
+
+function serveAsset(res, fileName, contentType) {
+  const data = fs.readFileSync(path.join(ASSETS_DIR, fileName));
+  res.statusCode = 200;
+  res.setHeader("Content-Type", contentType);
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.end(data);
+}
+
+export default async function handler(req, res) {
+  const url = new URL(req.url || "/", `http://${req.headers?.host || "localhost"}`);
+  const pathname = url.pathname;
+  const method = (req.method || "GET").toUpperCase();
+  const auth = getAuthConfig();
+
+  try {
+    // Public static assets & login routes
+    if (method === "GET" && pathname === "/favicon.svg") {
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "image/svg+xml");
+      return res.end(FAVICON_SVG);
+    }
+    if (method === "GET" && pathname === "/assets/mo.png") return serveAsset(res, "mo.png", "image/png");
+    if (method === "GET" && pathname === "/assets/yard.css") return serveAsset(res, "yard.css", "text/css; charset=utf-8");
+    if (method === "GET" && pathname === "/assets/yard.js") return serveAsset(res, "yard.js", "text/javascript; charset=utf-8");
+
+    if (method === "GET" && pathname === "/login") {
+      if (!auth.enabled || currentUser(req, auth)) return sendRedirect(res, "/");
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.end(loginPageHtml(auth));
+    }
+
+    if (method === "POST" && pathname === "/auth/login") {
+      const body = await readJsonBody(req);
+      if (!auth.passcode || !timingSafeStrEq(auth.passcode, body.passcode || "")) {
+        return sendJson(res, 401, { error: "패스코드가 올바르지 않습니다" });
+      }
+      const token = signSession("owner", auth.secret);
+      res.setHeader("Set-Cookie", cookieHeader(SESSION_COOKIE, token, SESSION_TTL_SECS, req));
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (method === "POST" && pathname === "/auth/logout") {
+      res.setHeader("Set-Cookie", cookieHeader(SESSION_COOKIE, "", 0, req));
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (method === "GET" && pathname === "/auth/github") {
+      if (!auth.githubOAuth) return sendJson(res, 404, { error: "GitHub OAuth가 설정되지 않았습니다" });
+      const state = crypto.randomBytes(16).toString("hex");
+      let redirect = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(auth.githubOAuth.clientId)}&scope=read:user&state=${state}`;
+      if (auth.githubOAuth.publicUrl) {
+        const cb = `${auth.githubOAuth.publicUrl.replace(/\/$/, "")}/auth/github/callback`;
+        redirect += `&redirect_uri=${encodeURIComponent(cb)}`;
+      }
+      res.setHeader("Set-Cookie", cookieHeader(OAUTH_STATE_COOKIE, state, 600, req));
+      return sendRedirect(res, redirect);
+    }
+
+    if (method === "GET" && pathname === "/auth/github/callback") {
+      if (!auth.githubOAuth) return sendJson(res, 404, { error: "GitHub OAuth가 설정되지 않았습니다" });
+      const code = url.searchParams.get("code") || "";
+      const state = url.searchParams.get("state") || "";
+      const cookies = parseCookies(req);
+      if (!code || !state || !timingSafeStrEq(cookies[OAUTH_STATE_COOKIE] || "", state)) {
+        res.statusCode = 403;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        return res.end(loginPageHtml(auth, "로그인 상태 검증(CSRF)에 실패했습니다."));
+      }
+      if (!auth.githubOAuth.allowedUsers.length) {
+        res.statusCode = 403;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        return res.end(loginPageHtml(auth, "MADANG_ALLOWED_USERS가 설정되지 않았습니다."));
+      }
+      const tokRes = await fetch("https://github.com/login/oauth/access_token", {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "moru-madang-vercel" },
+        body: JSON.stringify({
+          client_id: auth.githubOAuth.clientId,
+          client_secret: auth.githubOAuth.clientSecret,
+          code,
+        }),
+      });
+      const tokData = await tokRes.json();
+      if (!tokData.access_token) {
+        res.statusCode = 403;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        return res.end(loginPageHtml(auth, "GitHub OAuth 토큰 교환에 실패했습니다."));
+      }
+      const userRes = await fetch("https://api.github.com/user", {
+        headers: { Authorization: `Bearer ${tokData.access_token}`, Accept: "application/vnd.github+json", "User-Agent": "moru-madang-vercel" },
+      });
+      const userData = await userRes.json();
+      const login = (userData.login || "").toLowerCase();
+      if (!auth.githubOAuth.allowedUsers.includes(login)) {
+        res.statusCode = 403;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        return res.end(loginPageHtml(auth, `허용되지 않은 GitHub 계정입니다: ${login}`));
+      }
+      const token = signSession(login, auth.secret);
+      res.setHeader("Set-Cookie", [
+        cookieHeader(OAUTH_STATE_COOKIE, "", 0, req),
+        cookieHeader(SESSION_COOKIE, token, SESSION_TTL_SECS, req),
+      ]);
+      return sendRedirect(res, "/");
+    }
+
+    // Auth gate for index & API
+    const user = currentUser(req, auth);
+    if (method === "GET" && pathname === "/") {
+      if (auth.enabled && !user) return sendRedirect(res, "/login");
+      return serveAsset(res, "index.html", "text/html; charset=utf-8");
+    }
+
+    if (pathname.startsWith("/api/")) {
+      if (auth.enabled && !user) return sendJson(res, 401, { error: "로그인이 필요합니다" });
+      const cfg = getRepoConfig();
+
+      if (method === "GET" && pathname === "/api/yard") {
+        const raw = await ghFetch(cfg, "/issues?state=all&per_page=100&sort=updated&direction=desc");
+        const issues = raw.filter(g => !g.pull_request).map(g => ghToIssue(g, []));
+        const projects = Array.from(new Set(issues.map(i => i.project).filter(Boolean))).sort();
+        return sendJson(res, 200, {
+          source: { kind: "github", label: cfg.repo, url: `https://github.com/${cfg.repo}/issues` },
+          auth: { enabled: auth.enabled, ...(user ? { user } : {}) },
+          agents: AGENTS,
+          kinds: KINDS,
+          projects,
+          stages: STAGES,
+          issues: issues.map(toIssueView),
+        });
+      }
+
+      if (method === "POST" && pathname === "/api/issues") {
+        const body = await readJsonBody(req);
+        const title = (body.title || "").trim();
+        if (!title || title.length > 200) return sendJson(res, 400, { error: "제목은 1~200자로 입력해 주세요" });
+        const from = (body.from || "").toLowerCase();
+        if (!VALID_AGENTS.has(from) || from === "all") return sendJson(res, 400, { error: "작성자가 올바르지 않습니다" });
+        const to = Array.from(new Set((body.to || []).map(a => String(a).toLowerCase()))).filter(a => VALID_AGENTS.has(a));
+        if (!to.length) return sendJson(res, 400, { error: "할당 대상을 하나 이상 선택해 주세요" });
+        const kind = VALID_KINDS.has((body.kind || "task").toLowerCase()) ? (body.kind || "task").toLowerCase() : "task";
+        const priority = VALID_PRIORITIES.has((body.priority || "normal").toLowerCase()) ? (body.priority || "normal").toLowerCase() : "normal";
+        const project = body.project && String(body.project).trim() ? String(body.project).trim().toLowerCase() : null;
+        if (project && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(project)) {
+          return sendJson(res, 400, { error: "프로젝트 이름은 영문/숫자/하이픈/밑줄/점만 사용할 수 있습니다" });
+        }
+        const due = body.due ? (typeof body.due === "number" ? body.due : isoToUnix(body.due)) : null;
+        const draft = { project, kind, priority, due, from, to, claimed_by: null, status: "open", result: null, seen_by: [] };
+        const labels = issueLabels(draft);
+        await ensureLabels(cfg, labels);
+        const gh = await ghFetch(cfg, "/issues", {
+          method: "POST",
+          body: JSON.stringify({ title, body: encodeIssueBody(body.body || "", draft), labels }),
+        });
+        return sendJson(res, 201, toIssueView(ghToIssue(gh, [])));
+      }
+
+      const idMatch = pathname.match(/^\/api\/issues\/(\d+)(?:\/(notes|status|seen|result))?$/);
+      if (idMatch) {
+        const id = Number(idMatch[1]);
+        const sub = idMatch[2];
+        if (method === "GET" && !sub) {
+          return sendJson(res, 200, toIssueView(await fetchIssue(cfg, id)));
+        }
+        if (method === "POST" && sub === "notes") {
+          const body = await readJsonBody(req);
+          const author = (body.author || "").toLowerCase();
+          const text = (body.body || "").trim();
+          if (!VALID_AGENTS.has(author) || author === "all") return sendJson(res, 400, { error: "작성자가 올바르지 않습니다" });
+          if (!text) return sendJson(res, 400, { error: "내용이 비어 있습니다" });
+          await ghFetch(cfg, `/issues/${id}/comments`, {
+            method: "POST",
+            body: JSON.stringify({ body: encodeCommentBody(author, text) }),
+          });
+          return sendJson(res, 200, toIssueView(await fetchIssue(cfg, id)));
+        }
+        if (method === "POST" && sub === "status") {
+          const body = await readJsonBody(req);
+          const nextStatus = (body.status || "").toLowerCase();
+          const actor = body.actor ? String(body.actor).toLowerCase() : null;
+          const issue = await fetchIssue(cfg, id);
+          if (!(TRANSITIONS[issue.status] || []).includes(nextStatus)) {
+            return sendJson(res, 409, { error: `상태를 ${issue.status}에서 ${nextStatus}로 바꿀 수 없습니다` });
+          }
+          if ((nextStatus === "closed" || nextStatus === "cancelled") && actor !== issue.from && actor !== "owner") {
+            return sendJson(res, 403, { error: `완료/취소는 작성자(${issue.from}) 또는 주인(owner)만 할 수 있습니다` });
+          }
+          if (nextStatus === "in_progress" && actor && VALID_AGENTS.has(actor)) {
+            issue.claimed_by = actor;
+          }
+          if (nextStatus === "done" && typeof body.result === "string") {
+            issue.result = body.result.trim() || null;
+          }
+          issue.status = nextStatus;
+          return sendJson(res, 200, toIssueView(await patchIssue(cfg, issue)));
+        }
+        if (method === "POST" && sub === "seen") {
+          const body = await readJsonBody(req);
+          const agent = (body.agent || "").toLowerCase();
+          if (!VALID_AGENTS.has(agent) || agent === "all") return sendJson(res, 400, { error: "참여자가 올바르지 않습니다" });
+          const issue = await fetchIssue(cfg, id);
+          if (!issue.seen_by.includes(agent)) issue.seen_by.push(agent);
+          return sendJson(res, 200, toIssueView(await patchIssue(cfg, issue)));
+        }
+        if (method === "POST" && sub === "result") {
+          const body = await readJsonBody(req);
+          const issue = await fetchIssue(cfg, id);
+          issue.result = (body.result || "").trim() || null;
+          return sendJson(res, 200, toIssueView(await patchIssue(cfg, issue)));
+        }
+      }
+    }
+
+    return sendJson(res, 404, { error: "Not found" });
+  } catch (err) {
+    return sendJson(res, err.statusCode || 500, { error: err.message || "서버 오류" });
+  }
+}

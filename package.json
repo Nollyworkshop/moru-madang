@@ -1,0 +1,12 @@
+{
+  "name": "moru-madang",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test:vercel": "node --test tests/vercel_api.test.mjs"
+  }
+}
