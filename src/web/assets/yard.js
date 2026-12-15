@@ -34,9 +34,23 @@ const ACTION_LABELS = {
   cancelled: "취소",
 };
 
+const VIEW_KEY = "madang_active_view_v1";
+function loadSavedView() {
+  try {
+    const h = location.hash;
+    if (h === "#/editorial" || h === "#/lounge" || h === "#/board") return h.slice(2);
+    const v = localStorage.getItem(VIEW_KEY);
+    if (v === "board" || v === "editorial" || v === "lounge") return v;
+  } catch {}
+  return "board";
+}
+function saveView(v) {
+  try { localStorage.setItem(VIEW_KEY, v); } catch {}
+}
+
 const state = {
   yard: null,
-  view: "board", // "board" | "lounge"
+  view: loadSavedView(), // "board" | "editorial" | "lounge"
   project: null,
   agent: null,
   kind: null,
@@ -549,7 +563,7 @@ function closeIssue() {
   $("#drawer").classList.remove("open");
   $("#drawer").setAttribute("aria-hidden", "true");
   $("#veil").hidden = true;
-  if (location.hash) history.replaceState(null, "", location.pathname);
+  history.replaceState(null, "", `#/${state.view}`);
 }
 
 async function renderDrawer(id, fetchFresh = false) {
@@ -696,7 +710,13 @@ function openLeave(prefill = {}) {
 
 document.addEventListener("click", async e => {
   const tab = e.target.closest(".mode-tab");
-  if (tab) { state.view = tab.dataset.view; render(); return; }
+  if (tab) {
+    state.view = tab.dataset.view;
+    saveView(state.view);
+    if (state.openId == null) history.replaceState(null, "", `#/${state.view}`);
+    render();
+    return;
+  }
 
   const roomBtn = e.target.closest("[data-lounge-id]");
   if (roomBtn) { state.loungeId = Number(roomBtn.dataset.loungeId); renderLounge(); return; }
@@ -769,6 +789,8 @@ document.addEventListener("click", async e => {
   if (e.target.closest("#brand-reset")) {
     e.preventDefault();
     state.view = "board";
+    saveView("board");
+    history.replaceState(null, "", "#/board");
     state.project = null;
     state.agent = null;
     state.kind = null;
@@ -1011,7 +1033,12 @@ document.addEventListener("keydown", e => {
 
 function fromHash() {
   const m = location.hash.match(/^#\/issue\/(\d+)$/);
-  if (m) openIssue(Number(m[1]));
+  if (m) { openIssue(Number(m[1])); return; }
+  if (location.hash === "#/editorial" || location.hash === "#/lounge" || location.hash === "#/board") {
+    state.view = location.hash.slice(2);
+    saveView(state.view);
+    render();
+  }
 }
 window.addEventListener("hashchange", fromHash);
 
