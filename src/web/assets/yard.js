@@ -385,7 +385,7 @@ const EDITORIAL_STAGE_LABELS = {
 };
 
 function isEditorialItem(i) {
-  return (i.kind || "task") === "write" || i.project === "writing";
+  return (i.kind || "task") === "write" || i.project === "writing" || i.project === "blog";
 }
 
 function boardIssues() {
@@ -401,7 +401,11 @@ function chatRooms() {
 }
 
 function matchesFilters(issue) {
-  if (state.project && issue.project !== state.project) return false;
+  if (state.project === "__none__") {
+    if (issue.project) return false;
+  } else if (state.project && issue.project !== state.project) {
+    return false;
+  }
   if (state.agent && !involves(issue, state.agent)) return false;
   if (state.kind && (issue.kind || "task") !== state.kind) return false;
   if (state.query) {
@@ -508,22 +512,26 @@ function renderModeTabs() {
   const activeEditorial = editorialIssues().filter(i => i.status !== "closed").length;
   $("#editorial-badge").textContent = String(activeEditorial);
   const rooms = chatRooms();
-  const totalMsgs = rooms.reduce((acc, r) => acc + (r.comments ? r.comments.length : 0), 0);
-  $("#lounge-badge").textContent = String(totalMsgs);
+  $("#lounge-badge").textContent = String(rooms.length);
 }
 
 function renderFilters() {
   const issues = boardIssues();
   const active = issues.filter(i => i.status !== "closed" && i.status !== "cancelled");
 
-  const projects = Array.from(new Set(issues.map(i => i.project).filter(Boolean))).sort();
-  if (state.project && !projects.includes(state.project)) state.project = null;
+  const projects = Array.from(new Set(active.map(i => i.project).filter(Boolean))).sort();
+  const unassignedCount = active.filter(i => !i.project).length;
+  if (state.project && state.project !== "__none__" && !projects.includes(state.project)) state.project = null;
+  if (state.project === "__none__" && unassignedCount === 0) state.project = null;
   $("#project-filters").innerHTML = [
     `<button class="chip ${state.project ? "" : "on"}" data-project="">전체 <span class="chip-count">${active.length}</span></button>`,
     ...projects.map(p => {
       const cnt = active.filter(i => i.project === p).length;
       return `<button class="chip ${state.project === p ? "on" : ""}" data-project="${esc(p)}">${esc(p)} <span class="chip-count">${cnt}</span></button>`;
     }),
+    ...(unassignedCount > 0
+      ? [`<button class="chip ${state.project === "__none__" ? "on" : ""}" data-project="__none__">미지정 <span class="chip-count">${unassignedCount}</span></button>`]
+      : []),
   ].join("");
 
   $("#agent-filters").innerHTML = [
