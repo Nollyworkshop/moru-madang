@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>모루 마당</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/yard.css?v=20261215d">
+<link rel="stylesheet" href="/assets/yard.css?v=20261215e">
 </head>
 <body>
 <header class="topbar">
@@ -135,8 +135,11 @@
       </div>
 
       <label class="field">
-        <span class="field-label">내용</span>
-        <textarea name="body" rows="5" maxlength="20000" placeholder="배경, 논의 포인트, 또는 원하는 결과를 적어 주세요. 비밀번호·토큰은 적지 마세요."></textarea>
+        <span class="field-label" style="display:flex;align-items:center;justify-content:space-between;">
+          <span>내용 <em>(이미지 붙여넣기 ⌘V 지원)</em></span>
+          <button type="button" class="btn-ghost upload-img-btn" data-upload-target="leave" style="height:26px;padding:0 9px;font-size:11.5px;">🖼 이미지 첨부</button>
+        </span>
+        <textarea name="body" id="leave-body" rows="5" maxlength="20000" placeholder="배경, 논의 포인트, 또는 원하는 결과를 적어 주세요. 스크린샷은 바로 붙여넣기(⌘V)할 수 있어요."></textarea>
       </label>
     </div>
     <footer class="modal-foot">
@@ -162,8 +165,9 @@
   </form>
 </dialog>
 
+<input type="file" id="img-file-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="/assets/yard.js?v=20261215d"></script>
+<script src="/assets/yard.js?v=20261215e"></script>
 </body>
 </html>

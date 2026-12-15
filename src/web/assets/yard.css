@@ -819,6 +819,32 @@ button, input, select, textarea {
   font-style: italic;
 }
 
+.md-img-link {
+  display: inline-block;
+  margin: 8px 0 4px;
+  max-width: 100%;
+}
+
+.md-img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  object-fit: contain;
+  background: var(--bg);
+}
+
+.md-link {
+  color: #2563eb;
+  text-decoration: underline;
+  word-break: break-all;
+}
+
+.chat-row.is-owner .md-link {
+  color: #93c5fd;
+}
+
 .result-box {
   padding: 12px 14px;
   background: var(--emerald-bg);

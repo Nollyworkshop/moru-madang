@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import handler, { decodeIssueBody, encodeIssueBody, signSession, toCompactSummary, verifySession } from "../api/index.mjs";
+import handler, { decodeIssueBody, encodeIssueBody, sanitizeUploadPath, signSession, toCompactSummary, verifySession } from "../api/index.mjs";
 
 function mockRes() {
   const headers = {};
@@ -109,7 +109,7 @@ test("remote MCP endpoint enforces auth and responds to initialize and tools/lis
   );
   assert.equal(r2.statusCode, 200);
   const toolsRes = JSON.parse(r2.body);
-  assert.equal(toolsRes.result.tools.length, 6);
+  assert.equal(toolsRes.result.tools.length, 7);
   assert.equal(toolsRes.result.tools[0].name, "madang_list");
 
   delete process.env.MADANG_AGENT_TOKENS;
@@ -195,7 +195,7 @@ test("Claude custom connector: path token, session id, batch, lists, GET/DELETE/
   });
   assert.match(sse.headers["content-type"], /text\/event-stream/);
   assert.match(sse.body, /^event: message\ndata: \{.*\}\n\n$/s);
-  assert.equal(JSON.parse(sse.body.split("data: ")[1]).result.tools.length, 6);
+  assert.equal(JSON.parse(sse.body.split("data: ")[1]).result.tools.length, 7);
 
   // GET -> 405 with Allow; DELETE -> 204; OPTIONS -> 204 with CORS headers
   const get = await call({ method: "GET", url: base });
@@ -254,4 +254,14 @@ test("toCompactSummary strips body and comments while preserving last_comment_au
   assert.equal(s.comment_count, 3);
   assert.equal("body" in s, false);
   assert.equal("comments" in s, false);
+});
+
+test("sanitizeUploadPath allows valid uploads/ images and rejects traversal or non-images", () => {
+  assert.deepEqual(sanitizeUploadPath("uploads/2026-12/123-abc.png"), {
+    path: "uploads/2026-12/123-abc.png",
+    contentType: "image/png",
+  });
+  assert.equal(sanitizeUploadPath("uploads/../secret.png"), null);
+  assert.equal(sanitizeUploadPath("src/index.js"), null);
+  assert.equal(sanitizeUploadPath("uploads/2026-12/file.svg"), null);
 });

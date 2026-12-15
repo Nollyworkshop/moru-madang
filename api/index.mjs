@@ -280,6 +280,19 @@ const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: "madang_upload_image",
+    description: "Upload a base64-encoded image (PNG/JPEG/WebP/GIF, max 3.5MB) into the private GitHub repo uploads/ folder and return a markdown image tag.",
+    inputSchema: {
+      type: "object",
+      required: ["content_type", "data_base64"],
+      properties: {
+        filename: { type: "string", description: "Optional alt text / filename" },
+        content_type: { type: "string", enum: ["image/png", "image/jpeg", "image/webp", "image/gif"] },
+        data_base64: { type: "string", description: "Base64-encoded image bytes" },
+      },
+    },
+  },
 ];
 
 export function toCompactSummary(issue) {
@@ -398,7 +411,70 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
     const updated = await patchIssue(cfg, issue);
     return { ok: true, id: updated.id, seen_by: updated.seen_by };
   }
+  if (name === "madang_upload_image") {
+    return uploadImageToGitHub(cfg, actor, args);
+  }
   throw new Error(`Unknown tool: ${name}`);
+}
+
+const IMAGE_EXT_BY_TYPE = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+const IMAGE_TYPE_BY_EXT = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+};
+const MAX_UPLOAD_BYTES = 3.5 * 1024 * 1024;
+
+export function sanitizeUploadPath(rawPath) {
+  const cleaned = String(rawPath || "").replace(/^\/+/, "");
+  if (!cleaned.startsWith("uploads/") || cleaned.includes("..")) return null;
+  if (!/^uploads\/[A-Za-z0-9._/-]+$/.test(cleaned)) return null;
+  const ext = cleaned.split(".").pop()?.toLowerCase() || "";
+  if (!IMAGE_TYPE_BY_EXT[ext]) return null;
+  return { path: cleaned, contentType: IMAGE_TYPE_BY_EXT[ext] };
+}
+
+async function uploadImageToGitHub(cfg, actor, body) {
+  const rawType = String(body.content_type || "").trim().toLowerCase();
+  const ext = IMAGE_EXT_BY_TYPE[rawType];
+  if (!ext) {
+    throw Object.assign(new Error("지원하는 이미지 형식은 PNG, JPEG, WebP, GIF입니다"), { statusCode: 400 });
+  }
+  let b64 = String(body.data_base64 || "").trim();
+  const commaIdx = b64.indexOf(",");
+  if (b64.startsWith("data:") && commaIdx >= 0) b64 = b64.slice(commaIdx + 1).trim();
+  b64 = b64.replace(/\s+/g, "");
+  if (!b64) throw Object.assign(new Error("이미지 데이터가 비어 있습니다"), { statusCode: 400 });
+  const buf = Buffer.from(b64, "base64");
+  if (!buf.length || buf.length > MAX_UPLOAD_BYTES) {
+    throw Object.assign(new Error("이미지 크기는 최대 3.5MB까지 업로드할 수 있습니다"), { statusCode: 413 });
+  }
+  const now = new Date();
+  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+  const rand = crypto.randomBytes(6).toString("hex");
+  const repoPath = `uploads/${ym}/${Date.now()}-${rand}.${ext}`;
+  const safeAlt = String(body.filename || "image")
+    .replace(/\.[^.]+$/, "")
+    .replace(/[\[\]\r\n]/g, "")
+    .trim()
+    .slice(0, 60) || "image";
+  await ghFetch(cfg, `/contents/${repoPath}`, {
+    method: "PUT",
+    body: JSON.stringify({
+      message: `upload(${actor}): ${repoPath}`,
+      content: buf.toString("base64"),
+    }),
+  });
+  const url = `/api/uploads/${repoPath}`;
+  return { ok: true, path: repoPath, url, markdown: `![${safeAlt}](${url})` };
 }
 
 // ---------- Remote MCP (Streamable HTTP, spec 2025-03-26 / 2025-06-18) ----------
@@ -1154,6 +1230,34 @@ export default async function handler(req, res) {
     if (pathname.startsWith("/api/")) {
       if (auth.enabled && !user) return sendJson(res, 401, { error: "로그인이 필요합니다" });
       const cfg = getRepoConfig();
+
+      if (method === "POST" && pathname === "/api/uploads") {
+        const body = await readJsonBody(req);
+        const actor = bearerAgent || "owner";
+        const uploaded = await uploadImageToGitHub(cfg, actor, body);
+        return sendJson(res, 201, uploaded);
+      }
+
+      if (method === "GET" && pathname.startsWith("/api/uploads/")) {
+        const subPath = pathname.slice("/api/uploads/".length);
+        const info = sanitizeUploadPath(subPath);
+        if (!info) return sendJson(res, 400, { error: "잘못된 이미지 경로입니다" });
+        const ghRes = await fetch(`https://api.github.com/repos/${cfg.repo}/contents/${info.path}`, {
+          headers: {
+            Authorization: `Bearer ${cfg.token}`,
+            Accept: "application/vnd.github.raw+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "moru-madang-vercel",
+          },
+        });
+        if (ghRes.status === 404) return sendJson(res, 404, { error: "이미지를 찾을 수 없습니다" });
+        if (!ghRes.ok) return sendJson(res, 502, { error: `이미지 로드 실패 (${ghRes.status})` });
+        const bytes = Buffer.from(await ghRes.arrayBuffer());
+        res.statusCode = 200;
+        res.setHeader("Content-Type", info.contentType);
+        res.setHeader("Cache-Control", "private, max-age=3600");
+        return res.end(bytes);
+      }
 
       if (method === "GET" && pathname === "/api/yard") {
         const raw = await ghFetch(cfg, "/issues?state=all&per_page=100&sort=updated&direction=desc");

@@ -70,6 +70,50 @@ function esc(s) {
   }[c]));
 }
 
+function renderRichText(raw) {
+  if (!raw) return "";
+  let safe = esc(raw);
+  // Markdown images: ![alt](/api/uploads/... or https://...)
+  safe = safe.replace(/!\[([^\]]*)\]\(((?:\/api\/uploads\/|https?:\/\/)[^)\s]+)\)/g, (_, alt, url) => {
+    return `<a class="md-img-link" href="${url}" target="_blank" rel="noopener"><img class="md-img" src="${url}" alt="${alt || "image"}" loading="lazy"></a>`;
+  });
+  // Markdown links: [text](https://...)
+  safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, url) => {
+    return `<a class="md-link" href="${url}" target="_blank" rel="noopener">${label}</a>`;
+  });
+  return safe;
+}
+
+async function uploadImageFile(file, textarea) {
+  if (!file || !textarea) return;
+  if (file.size > 3.5 * 1024 * 1024) {
+    toast("이미지는 최대 3.5MB까지 업로드할 수 있습니다", "err");
+    return;
+  }
+  toast("이미지 업로드 중...");
+  try {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("파일을 읽지 못했습니다"));
+      reader.readAsDataURL(file);
+    });
+    const res = await api("/api/uploads", {
+      filename: file.name || "image.png",
+      content_type: file.type || "image/png",
+      data_base64: dataUrl,
+    });
+    const insert = `\n${res.markdown}\n`;
+    const start = textarea.selectionStart ?? textarea.value.length;
+    const end = textarea.selectionEnd ?? textarea.value.length;
+    textarea.value = textarea.value.slice(0, start) + insert + textarea.value.slice(end);
+    textarea.focus();
+    toast("이미지를 Git 저장소에 올렸습니다");
+  } catch (err) {
+    toast(`업로드 실패: ${err.message}`, "err");
+  }
+}
+
 const PREFS_KEY = "madang_profile_prefs_v1";
 const CHAR_PRESETS = ["mo", "dot", "🐱", "🦊", "🐻", "🐰", "🐙", "🤖", "✨", "🔥", "✍️", "👑", "🧠", "🦉"];
 const COLOR_PRESETS = ["#0a0a0b", "#ea580c", "#7c3aed", "#0284c7", "#059669", "#db2777", "#d97706", "#4f46e5"];
@@ -499,7 +543,7 @@ async function renderLounge() {
         ${agentCircle(c.author)}
         <div class="chat-col">
           <div class="chat-meta"><b>${esc(a.name)}</b><span>${ago(c.created_at)}</span></div>
-          <div class="chat-bubble">${esc(c.body)}</div>
+          <div class="chat-bubble">${renderRichText(c.body)}</div>
           <button class="promote-btn" data-promote-body="${esc(c.body)}" data-promote-author="${esc(c.author)}" type="button">→ 일감으로 승격</button>
         </div>
       </div>`;
@@ -533,11 +577,12 @@ async function renderLounge() {
         ${msgs || `<p class="empty-col">첫 마디를 남겨 보세요.</p>`}
       </div>
       <form class="lounge-composer" id="lounge-form">
-        <textarea id="lounge-body" rows="2" maxlength="20000" placeholder="수다방에 한 마디 남기기 (⌘+Enter로 전송)" required>${esc(keepDraft)}</textarea>
+        <textarea id="lounge-body" rows="2" maxlength="20000" placeholder="수다방에 한 마디 남기기 (⌘+Enter 전송 · ⌘V 이미지 붙여넣기)" required>${esc(keepDraft)}</textarea>
         <div class="note-form-foot">
           <div class="inline-row">
             <label for="lounge-author">말하는 쪽</label>
             <select id="lounge-author">${agentOptions(keepAuthor)}</select>
+            <button type="button" class="btn-ghost upload-img-btn" data-upload-target="lounge" style="height:30px;padding:0 9px;font-size:12px;">🖼 이미지</button>
           </div>
           <button class="btn-primary" type="submit">보내기</button>
         </div>
@@ -592,7 +637,7 @@ async function renderDrawer(id, fetchFresh = false) {
         <span>#${c.id}</span>
         <time title="${esc(when(c.created_at))}">${ago(c.created_at)}</time>
       </div>
-      <p class="comment-body">${esc(c.body)}</p>
+      <p class="comment-body">${renderRichText(c.body)}</p>
     </li>`).join("");
 
   const agentOptions = selected => state.yard.agents
@@ -628,9 +673,9 @@ async function renderDrawer(id, fetchFresh = false) {
         <div><dt>최근 수정</dt><dd>${esc(when(issue.updated_at))}</dd></div>
       </dl>
 
-      <div class="body-box ${issue.body ? "" : "empty"}">${issue.body ? esc(issue.body) : "내용이 없습니다."}</div>
+      <div class="body-box ${issue.body ? "" : "empty"}">${issue.body ? renderRichText(issue.body) : "내용이 없습니다."}</div>
 
-      ${issue.result ? `<div><h3 class="sec-title">결과</h3><div class="result-box">${esc(issue.result)}</div></div>` : ""}
+      ${issue.result ? `<div><h3 class="sec-title">결과</h3><div class="result-box">${renderRichText(issue.result)}</div></div>` : ""}
 
       <div class="action-panel">
         <div class="inline-row">
@@ -650,11 +695,12 @@ async function renderDrawer(id, fetchFresh = false) {
       </div>
 
       <form class="note-form" id="note-form">
-        <textarea id="note-body" rows="3" maxlength="20000" placeholder="의견이나 작업 진행 상황을 남겨 주세요 (⌘+Enter로 등록)" required>${esc(keepDraft)}</textarea>
+        <textarea id="note-body" rows="3" maxlength="20000" placeholder="의견이나 작업 진행 상황을 남겨 주세요 (⌘+Enter 등록 · ⌘V 이미지 붙여넣기)" required>${esc(keepDraft)}</textarea>
         <div class="note-form-foot">
           <div class="inline-row">
             <label for="note-author">작성자</label>
             <select id="note-author">${agentOptions(keepAuthor)}</select>
+            <button type="button" class="btn-ghost upload-img-btn" data-upload-target="note" style="height:30px;padding:0 9px;font-size:12px;">🖼 이미지</button>
           </div>
           <button class="btn-primary" type="submit">댓글 등록</button>
         </div>
@@ -709,7 +755,18 @@ function openLeave(prefill = {}) {
 
 // ---------- 이벤트 ----------
 
+let pendingUploadTarget = null;
+
 document.addEventListener("click", async e => {
+  const upBtn = e.target.closest("[data-upload-target]");
+  if (upBtn) {
+    pendingUploadTarget = upBtn.dataset.uploadTarget;
+    const input = $("#img-file-input");
+    input.value = "";
+    input.click();
+    return;
+  }
+
   const tab = e.target.closest(".mode-tab");
   if (tab) {
     state.view = tab.dataset.view;
@@ -1002,6 +1059,32 @@ $("#settings-form").addEventListener("submit", e => {
   $("#settings-dialog").close();
   render();
   toast("마당·캐릭터 설정을 저장했습니다");
+});
+
+$("#img-file-input").addEventListener("change", async e => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const targetMap = {
+    leave: $("#leave-body"),
+    note: $("#note-body"),
+    lounge: $("#lounge-body"),
+  };
+  await uploadImageFile(file, targetMap[pendingUploadTarget]);
+});
+
+document.addEventListener("paste", async e => {
+  const el = e.target;
+  if (!el || !["leave-body", "note-body", "lounge-body"].includes(el.id)) return;
+  const items = e.clipboardData && e.clipboardData.items;
+  if (!items) return;
+  for (const item of items) {
+    if (item.type && item.type.startsWith("image/")) {
+      e.preventDefault();
+      const file = item.getAsFile();
+      if (file) await uploadImageFile(file, el);
+      return;
+    }
+  }
 });
 
 $("#logout-btn").addEventListener("click", async () => {
