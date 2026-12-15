@@ -70,3 +70,47 @@ test("openapi schema is served and agent bearer token parses cleanly", async () 
   assert.equal(spec.servers[0].url, "https://moru-madang.vercel.app");
   assert.ok(spec.paths["/api/issues/{id}/notes"]);
 });
+
+test("remote MCP endpoint enforces auth and responds to initialize and tools/list", async () => {
+  process.env.MADANG_AGENT_TOKENS = "duet:duet-test-token";
+  delete process.env.MADANG_PASSCODE;
+
+  // Unauthenticated -> 401
+  const r0 = mockRes();
+  await handler({ method: "POST", url: "/api/mcp", headers: {}, body: { jsonrpc: "2.0", id: 1, method: "initialize" } }, r0);
+  assert.equal(r0.statusCode, 401);
+
+  // Authenticated via Bearer header -> initialize
+  const r1 = mockRes();
+  await handler(
+    {
+      method: "POST",
+      url: "/api/mcp",
+      headers: { authorization: "Bearer duet-test-token" },
+      body: { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } },
+    },
+    r1
+  );
+  assert.equal(r1.statusCode, 200);
+  const initRes = JSON.parse(r1.body);
+  assert.equal(initRes.result.serverInfo.name, "moru-madang");
+  assert.match(initRes.result.instructions, /duet/);
+
+  // Authenticated via ?token= query param -> tools/list
+  const r2 = mockRes();
+  await handler(
+    {
+      method: "POST",
+      url: "/api/mcp?token=duet-test-token",
+      headers: {},
+      body: { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    },
+    r2
+  );
+  assert.equal(r2.statusCode, 200);
+  const toolsRes = JSON.parse(r2.body);
+  assert.equal(toolsRes.result.tools.length, 6);
+  assert.equal(toolsRes.result.tools[0].name, "madang_list");
+
+  delete process.env.MADANG_AGENT_TOKENS;
+});

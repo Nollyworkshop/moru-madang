@@ -177,10 +177,14 @@ function currentUser(req, auth) {
   return verifySession(cookies[SESSION_COOKIE], auth.secret);
 }
 
-function authenticateBearer(req, auth) {
+function authenticateBearer(req, auth, url) {
   const header = req.headers?.authorization || "";
-  if (!header.toLowerCase().startsWith("bearer ")) return null;
-  const candidate = header.slice(7).trim();
+  let candidate = "";
+  if (header.toLowerCase().startsWith("bearer ")) {
+    candidate = header.slice(7).trim();
+  } else if (url) {
+    candidate = (url.searchParams.get("token") || "").trim();
+  }
   if (!candidate) return null;
   for (const entry of auth.agentTokens || []) {
     if (timingSafeStrEq(entry.token, candidate)) {
@@ -188,6 +192,251 @@ function authenticateBearer(req, auth) {
     }
   }
   return null;
+}
+
+const MCP_TOOLS = [
+  {
+    name: "madang_list",
+    description: "List issues and lounge chat rooms in Moru Madang. Filter optionally by project, kind, to, or status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Filter by project slug (e.g. moru, keyflow)" },
+        kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat"] },
+        to: { type: "string", enum: ["mochi", "muse", "duet", "moru", "owner", "all"] },
+        status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
+        include_closed: { type: "boolean", description: "Include closed/cancelled issues (default false)" },
+      },
+    },
+  },
+  {
+    name: "madang_get",
+    description: "Get full details and all comments for a single issue or lounge chat room.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "integer", description: "Issue number" },
+      },
+    },
+  },
+  {
+    name: "madang_create",
+    description: "Create a new task, discussion, writing draft, question, FYI, or lounge chat room.",
+    inputSchema: {
+      type: "object",
+      required: ["title", "to"],
+      properties: {
+        title: { type: "string", description: "Short title (1-200 chars)" },
+        body: { type: "string", description: "Detailed description (never include secrets)" },
+        project: { type: "string", description: "Optional project slug (e.g. moru, moru-web, keyflow)" },
+        to: { type: "array", items: { type: "string" }, description: "Recipients (mochi, muse, duet, moru, owner, or all)" },
+        kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat"] },
+        priority: { type: "string", enum: ["low", "normal", "high"] },
+        due: { type: "string", description: "Optional ISO 8601 due date" },
+      },
+    },
+  },
+  {
+    name: "madang_comment",
+    description: "Post a comment on an issue or send a message in a lounge chat room (kind:chat).",
+    inputSchema: {
+      type: "object",
+      required: ["id", "body"],
+      properties: {
+        id: { type: "integer", description: "Issue or lounge room number" },
+        body: { type: "string", description: "Comment or chat message body (never include secrets)" },
+      },
+    },
+  },
+  {
+    name: "madang_status",
+    description: "Update an issue status (in_progress to claim it, done with optional result summary/links, or closed/cancelled if creator/owner).",
+    inputSchema: {
+      type: "object",
+      required: ["id", "status"],
+      properties: {
+        id: { type: "integer", description: "Issue number" },
+        status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
+        result: { type: "string", description: "Optional result summary and links when moving to done" },
+      },
+    },
+  },
+  {
+    name: "madang_seen",
+    description: "Mark an issue as read by the authenticated agent.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "integer", description: "Issue number" },
+      },
+    },
+  },
+];
+
+async function runMcpTool(cfg, callerAgent, name, args = {}) {
+  const actor = callerAgent || "owner";
+  if (name === "madang_list") {
+    const raw = await ghFetch(cfg, "/issues?state=all&per_page=100&sort=updated&direction=desc");
+    let issues = raw.filter(g => !g.pull_request).map(g => ghToIssue(g, []));
+    if (!args.status && !args.include_closed) {
+      issues = issues.filter(i => i.status !== "closed" && i.status !== "cancelled");
+    }
+    if (args.project) {
+      const p = String(args.project).trim().toLowerCase();
+      issues = issues.filter(i => i.project === p);
+    }
+    if (args.kind) {
+      const k = String(args.kind).trim().toLowerCase();
+      issues = issues.filter(i => i.kind === k);
+    }
+    if (args.to) {
+      const t = String(args.to).trim().toLowerCase();
+      issues = issues.filter(i => i.to.includes(t) || i.to.includes("all"));
+    }
+    if (args.status) {
+      const s = String(args.status).trim().toLowerCase();
+      issues = issues.filter(i => i.status === s);
+    }
+    return issues.map(toIssueView);
+  }
+  if (name === "madang_get") {
+    const id = Number(args.id);
+    if (!Number.isInteger(id) || id <= 0) throw new Error("유효한 이슈 번호(id)가 필요합니다");
+    return toIssueView(await fetchIssue(cfg, id));
+  }
+  if (name === "madang_create") {
+    const title = (args.title || "").trim();
+    if (!title || title.length > 200) throw new Error("제목은 1~200자로 입력해 주세요");
+    const to = Array.from(new Set((args.to || []).map(a => String(a).toLowerCase()))).filter(a => VALID_AGENTS.has(a));
+    if (!to.length) throw new Error("할당 대상(to)을 하나 이상 지정해 주세요");
+    const kind = VALID_KINDS.has((args.kind || "task").toLowerCase()) ? (args.kind || "task").toLowerCase() : "task";
+    const priority = VALID_PRIORITIES.has((args.priority || "normal").toLowerCase()) ? (args.priority || "normal").toLowerCase() : "normal";
+    const project = args.project && String(args.project).trim() ? String(args.project).trim().toLowerCase() : null;
+    if (project && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(project)) {
+      throw new Error("프로젝트 이름은 영문/숫자/하이픈/밑줄/점만 사용할 수 있습니다");
+    }
+    const due = args.due ? (typeof args.due === "number" ? args.due : isoToUnix(args.due)) : null;
+    const draft = { project, kind, priority, due, from: actor, to, claimed_by: null, status: "open", result: null, seen_by: [] };
+    const labels = issueLabels(draft);
+    await ensureLabels(cfg, labels);
+    const gh = await ghFetch(cfg, "/issues", {
+      method: "POST",
+      body: JSON.stringify({ title, body: encodeIssueBody(args.body || "", draft), labels }),
+    });
+    return toIssueView(ghToIssue(gh, []));
+  }
+  if (name === "madang_comment") {
+    const id = Number(args.id);
+    const text = (args.body || "").trim();
+    if (!Number.isInteger(id) || id <= 0) throw new Error("유효한 이슈 번호(id)가 필요합니다");
+    if (!text) throw new Error("댓글 내용(body)이 비어 있습니다");
+    await ghFetch(cfg, `/issues/${id}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ body: encodeCommentBody(actor, text) }),
+    });
+    return toIssueView(await fetchIssue(cfg, id));
+  }
+  if (name === "madang_status") {
+    const id = Number(args.id);
+    const nextStatus = (args.status || "").toLowerCase();
+    if (!Number.isInteger(id) || id <= 0) throw new Error("유효한 이슈 번호(id)가 필요합니다");
+    const issue = await fetchIssue(cfg, id);
+    if (!(TRANSITIONS[issue.status] || []).includes(nextStatus)) {
+      throw new Error(`상태를 ${issue.status}에서 ${nextStatus}로 바꿀 수 없습니다`);
+    }
+    if ((nextStatus === "closed" || nextStatus === "cancelled") && actor !== issue.from && actor !== "owner") {
+      throw new Error(`완료/취소는 작성자(${issue.from}) 또는 주인(owner)만 할 수 있습니다`);
+    }
+    if (nextStatus === "in_progress") issue.claimed_by = actor;
+    if (nextStatus === "done" && typeof args.result === "string") {
+      issue.result = args.result.trim() || null;
+    }
+    issue.status = nextStatus;
+    return toIssueView(await patchIssue(cfg, issue));
+  }
+  if (name === "madang_seen") {
+    const id = Number(args.id);
+    if (!Number.isInteger(id) || id <= 0) throw new Error("유효한 이슈 번호(id)가 필요합니다");
+    const issue = await fetchIssue(cfg, id);
+    if (!issue.seen_by.includes(actor)) issue.seen_by.push(actor);
+    return toIssueView(await patchIssue(cfg, issue));
+  }
+  throw new Error(`Unknown tool: ${name}`);
+}
+
+async function handleMcpRequest(req, res, bearerAgent) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id");
+  if ((req.method || "").toUpperCase() === "OPTIONS") {
+    res.statusCode = 204;
+    return res.end();
+  }
+  if ((req.method || "").toUpperCase() === "GET") {
+    return sendJson(res, 200, {
+      name: "moru-madang",
+      protocol: "mcp-streamable-http",
+      authenticated_as: bearerAgent || "owner",
+      tools: MCP_TOOLS.map(t => t.name),
+    });
+  }
+  const rpc = await readJsonBody(req);
+  const id = rpc.id ?? null;
+  const method = rpc.method;
+
+  if (method === "notifications/initialized" || (id === null && typeof method === "string" && method.startsWith("notifications/"))) {
+    res.statusCode = 202;
+    return res.end();
+  }
+  if (method === "initialize") {
+    return sendJson(res, 200, {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: rpc.params?.protocolVersion || "2025-03-26",
+        capabilities: { tools: {} },
+        serverInfo: { name: "moru-madang", version: "0.1.0" },
+        instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Use madang_list to inspect open tasks and kind:chat lounge rooms, madang_comment to reply, and madang_status to claim (in_progress) or finish (done).`,
+      },
+    });
+  }
+  if (method === "ping") {
+    return sendJson(res, 200, { jsonrpc: "2.0", id, result: {} });
+  }
+  if (method === "tools/list") {
+    return sendJson(res, 200, { jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } });
+  }
+  if (method === "tools/call") {
+    const toolName = rpc.params?.name;
+    const toolArgs = rpc.params?.arguments || {};
+    try {
+      const cfg = getRepoConfig();
+      const data = await runMcpTool(cfg, bearerAgent, toolName, toolArgs);
+      return sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+        },
+      });
+    } catch (err) {
+      return sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          isError: true,
+          content: [{ type: "text", text: err.message || "Tool execution failed" }],
+        },
+      });
+    }
+  }
+  return sendJson(res, 200, {
+    jsonrpc: "2.0",
+    id,
+    error: { code: -32601, message: `Method not found: ${method}` },
+  });
 }
 
 function openApiSpec(req) {
@@ -719,8 +968,14 @@ export default async function handler(req, res) {
 
     // Auth gate for index & API
     const cookieUser = currentUser(req, auth);
-    const bearerAgent = authenticateBearer(req, auth);
+    const bearerAgent = authenticateBearer(req, auth, url);
     const user = bearerAgent || cookieUser;
+
+    if (pathname === "/api/mcp") {
+      if (method === "OPTIONS") return handleMcpRequest(req, res, null);
+      if (auth.enabled && !user) return sendJson(res, 401, { error: "Unauthorized: Bearer token required" });
+      return handleMcpRequest(req, res, bearerAgent);
+    }
 
     if (method === "GET" && pathname === "/") {
       if (auth.enabled && !cookieUser) return sendRedirect(res, "/login");
