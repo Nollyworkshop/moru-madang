@@ -226,14 +226,16 @@ const EDITORIAL_STAGE_LABELS = {
   closed: "발행 완료",
 };
 
+function isEditorialItem(i) {
+  return (i.kind || "task") === "write" || i.project === "writing";
+}
+
 function boardIssues() {
-  return state.yard.issues.filter(i => (i.kind || "task") !== "chat");
+  return state.yard.issues.filter(i => (i.kind || "task") !== "chat" && !isEditorialItem(i));
 }
 
 function editorialIssues() {
-  return state.yard.issues.filter(
-    i => i.status !== "cancelled" && (i.kind === "write" || i.project === "writing")
-  );
+  return state.yard.issues.filter(i => i.status !== "cancelled" && isEditorialItem(i));
 }
 
 function chatRooms() {
@@ -342,6 +344,9 @@ function renderModeTabs() {
   document.querySelectorAll(".mode-tab").forEach(btn => {
     btn.classList.toggle("on", btn.dataset.view === state.view);
   });
+  const activeBoard = boardIssues().filter(i => i.status !== "closed" && i.status !== "cancelled").length;
+  const boardBadge = $("#board-badge");
+  if (boardBadge) boardBadge.textContent = String(activeBoard);
   const activeEditorial = editorialIssues().filter(i => i.status !== "closed").length;
   $("#editorial-badge").textContent = String(activeEditorial);
   const rooms = chatRooms();
@@ -353,7 +358,8 @@ function renderFilters() {
   const issues = boardIssues();
   const active = issues.filter(i => i.status !== "closed" && i.status !== "cancelled");
 
-  const projects = state.yard.projects || [];
+  const projects = Array.from(new Set(issues.map(i => i.project).filter(Boolean))).sort();
+  if (state.project && !projects.includes(state.project)) state.project = null;
   $("#project-filters").innerHTML = [
     `<button class="chip ${state.project ? "" : "on"}" data-project="">전체 <span class="chip-count">${active.length}</span></button>`,
     ...projects.map(p => {
@@ -371,7 +377,8 @@ function renderFilters() {
     }),
   ].join("");
 
-  const kinds = (state.yard.kinds || []).filter(k => k.id !== "chat");
+  const kinds = (state.yard.kinds || []).filter(k => k.id !== "chat" && k.id !== "write");
+  if (state.kind === "write" || state.kind === "chat") state.kind = null;
   $("#kind-filters").innerHTML = [
     `<button class="chip ${state.kind ? "" : "on"}" data-kind="">전체</button>`,
     ...kinds.map(k => `<button class="chip ${state.kind === k.id ? "on" : ""}" data-kind="${esc(k.id)}">${esc(k.label)}</button>`),
@@ -463,11 +470,22 @@ function renderEditorialCard(issue) {
 }
 
 function renderEditorial() {
-  const items = editorialIssues().filter(i => {
+  const allEd = editorialIssues();
+  const activeEd = allEd.filter(i => i.status !== "closed");
+  const items = allEd.filter(i => {
+    if (state.agent && !involves(i, state.agent)) return false;
     if (!state.query) return true;
     const q = state.query.toLowerCase();
     return `${i.id} ${i.title} ${i.body || ""}`.toLowerCase().includes(q);
   });
+  const agentChips = [
+    `<button class="chip ${state.agent ? "" : "on"}" data-agent="">전체 <span class="chip-count">${activeEd.length}</span></button>`,
+    ...state.yard.agents.map(base => {
+      const a = agentInfo(base.id);
+      const cnt = activeEd.filter(i => involves(i, a.id)).length;
+      return `<button class="chip ${state.agent === a.id ? "on" : ""}" data-agent="${esc(a.id)}">${agentIconSmall(a)}${esc(a.name)} <span class="chip-count">${cnt}</span></button>`;
+    }),
+  ].join("");
   const stages = ["open", "in_progress", "done", "closed"];
   const cols = stages.map(st => {
     const colItems = items.filter(i => i.status === st);
@@ -489,12 +507,16 @@ function renderEditorial() {
     <div class="editorial-banner">
       <div>
         <h2>편집국 · 글감 논의 & 교차 검토</h2>
-        <p>주제 논의(글감) → 한 에이전트가 초안 집필 → 다른 에이전트가 교차 검토(댓글 리뷰) → 발행 완료</p>
+        <p>주제 논의(글감) → 초안 집필 → 다른 에이전트 교차 검토 → 발행 완료</p>
       </div>
       <div class="inline-row">
         <button class="btn-ghost" id="new-topic-btn" type="button">+ 글감 논의 열기</button>
         <button class="btn-primary" id="new-draft-btn" type="button">+ 새 글 집필 맡기기</button>
       </div>
+    </div>
+    <div class="filter-row" style="padding:0 2px;">
+      <span class="filter-label">참여자</span>
+      <div class="chip-group">${agentChips}</div>
     </div>
     <div class="board" style="--cols:4">${cols}</div>`;
 }
