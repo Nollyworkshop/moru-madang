@@ -114,3 +114,120 @@ test("remote MCP endpoint enforces auth and responds to initialize and tools/lis
 
   delete process.env.MADANG_AGENT_TOKENS;
 });
+
+async function call(req) {
+  const r = mockRes();
+  await handler({ headers: {}, ...req }, r);
+  return r;
+}
+
+test("Claude custom connector: path token, session id, batch, lists, GET/DELETE/OPTIONS", async () => {
+  process.env.MADANG_AGENT_TOKENS = "duet:duet-path-token";
+  delete process.env.MADANG_PASSCODE;
+  const base = "/api/mcp/duet-path-token";
+
+  // Unauthenticated (no token / wrong path token) -> 401, token never echoed
+  for (const url of ["/api/mcp", "/api/mcp/wrong-token"]) {
+    const r = await call({ method: "POST", url, body: { jsonrpc: "2.0", id: 1, method: "initialize" } });
+    assert.equal(r.statusCode, 401);
+    assert.doesNotMatch(r.body, /wrong-token|duet-path-token/);
+  }
+
+  // initialize via path token -> Mcp-Session-Id exposed
+  const init = await call({
+    method: "POST",
+    url: base,
+    headers: { accept: "application/json, text/event-stream" },
+    body: { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } },
+  });
+  assert.equal(init.statusCode, 200);
+  assert.match(init.headers["content-type"], /application\/json/);
+  assert.ok(init.headers["mcp-session-id"]);
+  assert.match(init.headers["access-control-expose-headers"], /Mcp-Session-Id/);
+  const initBody = JSON.parse(init.body);
+  assert.equal(initBody.result.protocolVersion, "2025-06-18");
+  assert.match(initBody.result.instructions, /duet/);
+  assert.doesNotMatch(init.body, /duet-path-token/);
+
+  // Same via Vercel rewrite (__path) form
+  const viaRewrite = await call({
+    method: "POST",
+    url: `/api/index.mjs?__path=${encodeURIComponent(base)}`,
+    body: { jsonrpc: "2.0", id: 9, method: "ping" },
+  });
+  assert.equal(viaRewrite.statusCode, 200);
+  assert.deepEqual(JSON.parse(viaRewrite.body).result, {});
+
+  // notifications/initialized -> 202 empty
+  const notif = await call({ method: "POST", url: base, body: { jsonrpc: "2.0", method: "notifications/initialized" } });
+  assert.equal(notif.statusCode, 202);
+  assert.equal(notif.body, "");
+
+  // Batch: prompts/list, resources/list, resources/templates/list, ping + notification
+  const batch = await call({
+    method: "POST",
+    url: base,
+    body: [
+      { jsonrpc: "2.0", id: 2, method: "prompts/list" },
+      { jsonrpc: "2.0", id: 3, method: "resources/list" },
+      { jsonrpc: "2.0", id: 4, method: "resources/templates/list" },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 5, method: "ping" },
+    ],
+  });
+  assert.equal(batch.statusCode, 200);
+  const results = JSON.parse(batch.body);
+  assert.equal(results.length, 4);
+  assert.deepEqual(results.find(x => x.id === 2).result, { prompts: [] });
+  assert.deepEqual(results.find(x => x.id === 3).result, { resources: [] });
+  assert.deepEqual(results.find(x => x.id === 4).result, { resourceTemplates: [] });
+
+  // Unknown method -> -32601
+  const unknown = await call({ method: "POST", url: base, body: { jsonrpc: "2.0", id: 6, method: "nope/x" } });
+  assert.equal(JSON.parse(unknown.body).error.code, -32601);
+
+  // SSE only when Accept is text/event-stream without application/json
+  const sse = await call({
+    method: "POST",
+    url: base,
+    headers: { accept: "text/event-stream" },
+    body: { jsonrpc: "2.0", id: 7, method: "tools/list" },
+  });
+  assert.match(sse.headers["content-type"], /text\/event-stream/);
+  assert.match(sse.body, /^event: message\ndata: \{.*\}\n\n$/s);
+  assert.equal(JSON.parse(sse.body.split("data: ")[1]).result.tools.length, 6);
+
+  // GET -> 405 with Allow; DELETE -> 204; OPTIONS -> 204 with CORS headers
+  const get = await call({ method: "GET", url: base });
+  assert.equal(get.statusCode, 405);
+  assert.equal(get.headers.allow, "POST, DELETE, OPTIONS");
+  const getBare = await call({ method: "GET", url: "/api/mcp" });
+  assert.equal(getBare.statusCode, 405);
+
+  const del = await call({ method: "DELETE", url: base, headers: { "mcp-session-id": "abc" } });
+  assert.equal(del.statusCode, 204);
+
+  const opt = await call({ method: "OPTIONS", url: base });
+  assert.equal(opt.statusCode, 204);
+  for (const h of ["Mcp-Session-Id", "Mcp-Protocol-Version", "Authorization", "Content-Type"]) {
+    assert.match(opt.headers["access-control-allow-headers"], new RegExp(h));
+  }
+
+  delete process.env.MADANG_AGENT_TOKENS;
+});
+
+test("well-known OAuth discovery returns clean JSON 404 without login redirect", async () => {
+  process.env.MADANG_PASSCODE = "pass-9999";
+  for (const url of [
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-protected-resource/api/mcp/some-token",
+  ]) {
+    const r = await call({ method: "GET", url });
+    assert.equal(r.statusCode, 404);
+    assert.equal(r.headers.location, undefined);
+    assert.match(r.headers["content-type"], /application\/json/);
+    JSON.parse(r.body);
+  }
+  delete process.env.MADANG_PASSCODE;
+});

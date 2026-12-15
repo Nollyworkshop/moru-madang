@@ -177,11 +177,16 @@ function currentUser(req, auth) {
   return verifySession(cookies[SESSION_COOKIE], auth.secret);
 }
 
-function authenticateBearer(req, auth, url) {
+// Token sources, in priority order: Authorization: Bearer <token>, path token
+// (/api/mcp/<token>, used by Claude Custom Connectors that strip query strings and
+// expose no header field), then ?token=<token>. Tokens are never logged or echoed.
+function authenticateBearer(req, auth, url, pathToken = "") {
   const header = req.headers?.authorization || "";
   let candidate = "";
   if (header.toLowerCase().startsWith("bearer ")) {
     candidate = header.slice(7).trim();
+  } else if (pathToken) {
+    candidate = String(pathToken).trim();
   } else if (url) {
     candidate = (url.searchParams.get("token") || "").trim();
   }
@@ -366,77 +371,148 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
   throw new Error(`Unknown tool: ${name}`);
 }
 
-async function handleMcpRequest(req, res, bearerAgent) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id");
-  if ((req.method || "").toUpperCase() === "OPTIONS") {
-    res.statusCode = 204;
-    return res.end();
-  }
-  if ((req.method || "").toUpperCase() === "GET") {
-    return sendJson(res, 200, {
-      name: "moru-madang",
-      protocol: "mcp-streamable-http",
-      authenticated_as: bearerAgent || "owner",
-      tools: MCP_TOOLS.map(t => t.name),
-    });
-  }
-  const rpc = await readJsonBody(req);
-  const id = rpc.id ?? null;
-  const method = rpc.method;
+// ---------- Remote MCP (Streamable HTTP, spec 2025-03-26 / 2025-06-18) ----------
 
-  if (method === "notifications/initialized" || (id === null && typeof method === "string" && method.startsWith("notifications/"))) {
+const MCP_SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const MCP_PATH_RE = /^\/api\/mcp(?:\/([^/]+))?\/?$/;
+const MCP_ALLOW = "POST, DELETE, OPTIONS";
+
+function setMcpCorsHeaders(res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "POST, GET, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID");
+  res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id, Mcp-Protocol-Version");
+  res.setHeader("Access-Control-Max-Age", "86400");
+}
+
+// SSE only when the client accepts text/event-stream but not application/json.
+function mcpWantsSse(req) {
+  const accept = String(req.headers?.accept || "").toLowerCase();
+  return accept.includes("text/event-stream") && !accept.includes("application/json");
+}
+
+function sendMcpPayload(req, res, payload) {
+  res.statusCode = 200;
+  const text = JSON.stringify(payload);
+  if (mcpWantsSse(req)) {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache");
+    return res.end(`event: message\ndata: ${text}\n\n`);
+  }
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  return res.end(text);
+}
+
+function rpcError(id, code, message) {
+  return { jsonrpc: "2.0", id: id ?? null, error: { code, message } };
+}
+
+// Returns a JSON-RPC response object, or null for notifications / client responses.
+async function handleMcpMessage(rpc, bearerAgent, ctx) {
+  if (!rpc || typeof rpc !== "object" || Array.isArray(rpc)) {
+    return rpcError(null, -32600, "Invalid Request");
+  }
+  const hasId = rpc.id !== undefined && rpc.id !== null;
+  const method = rpc.method;
+  if (typeof method !== "string") {
+    // A JSON-RPC response sent by the client (result/error, no method): acknowledge only.
+    if (hasId && ("result" in rpc || "error" in rpc)) return null;
+    return rpcError(hasId ? rpc.id : null, -32600, "Invalid Request");
+  }
+  if (!hasId) return null; // notification (notifications/initialized, cancelled, ...)
+  const id = rpc.id;
+
+  switch (method) {
+    case "initialize": {
+      const requested = rpc.params?.protocolVersion;
+      const protocolVersion = MCP_SUPPORTED_VERSIONS.includes(requested) ? requested : MCP_SUPPORTED_VERSIONS[0];
+      ctx.initialized = true;
+      ctx.protocolVersion = protocolVersion;
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false },
+          },
+          serverInfo: { name: "moru-madang", title: "Moru Madang", version: "0.1.0" },
+          instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Use madang_list to inspect open tasks and kind:chat lounge rooms, madang_comment to reply, and madang_status to claim (in_progress) or finish (done).`,
+        },
+      };
+    }
+    case "ping":
+      return { jsonrpc: "2.0", id, result: {} };
+    case "tools/list":
+      return { jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } };
+    case "resources/list":
+      return { jsonrpc: "2.0", id, result: { resources: [] } };
+    case "resources/templates/list":
+      return { jsonrpc: "2.0", id, result: { resourceTemplates: [] } };
+    case "prompts/list":
+      return { jsonrpc: "2.0", id, result: { prompts: [] } };
+    case "tools/call": {
+      const toolName = rpc.params?.name;
+      if (!MCP_TOOLS.some(t => t.name === toolName)) {
+        return rpcError(id, -32602, `Unknown tool: ${toolName}`);
+      }
+      const toolArgs = rpc.params?.arguments || {};
+      try {
+        const cfg = getRepoConfig();
+        const data = await runMcpTool(cfg, bearerAgent, toolName, toolArgs);
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], isError: false },
+        };
+      } catch (err) {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: { isError: true, content: [{ type: "text", text: err.message || "Tool execution failed" }] },
+        };
+      }
+    }
+    default:
+      return rpcError(id, -32601, `Method not found: ${method}`);
+  }
+}
+
+async function handleMcpPost(req, res, bearerAgent) {
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch {
+    return sendJson(res, 400, rpcError(null, -32700, "Parse error"));
+  }
+  const ctx = { initialized: false, protocolVersion: null };
+  const isBatch = Array.isArray(body);
+  if (isBatch && body.length === 0) {
+    return sendJson(res, 400, rpcError(null, -32600, "Invalid Request: empty batch"));
+  }
+  const messages = isBatch ? body : [body];
+  const responses = [];
+  for (const msg of messages) {
+    const out = await handleMcpMessage(msg, bearerAgent, ctx);
+    if (out) responses.push(out);
+  }
+
+  if (ctx.initialized) {
+    // Stateless opaque session id; the server keeps no per-session state.
+    res.setHeader("Mcp-Session-Id", crypto.randomUUID());
+  } else {
+    const incoming = String(req.headers?.["mcp-session-id"] || "");
+    if (/^[\x21-\x7E]{1,128}$/.test(incoming)) res.setHeader("Mcp-Session-Id", incoming);
+  }
+  if (ctx.protocolVersion) res.setHeader("Mcp-Protocol-Version", ctx.protocolVersion);
+
+  if (!responses.length) {
     res.statusCode = 202;
     return res.end();
   }
-  if (method === "initialize") {
-    return sendJson(res, 200, {
-      jsonrpc: "2.0",
-      id,
-      result: {
-        protocolVersion: rpc.params?.protocolVersion || "2025-03-26",
-        capabilities: { tools: {} },
-        serverInfo: { name: "moru-madang", version: "0.1.0" },
-        instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Use madang_list to inspect open tasks and kind:chat lounge rooms, madang_comment to reply, and madang_status to claim (in_progress) or finish (done).`,
-      },
-    });
-  }
-  if (method === "ping") {
-    return sendJson(res, 200, { jsonrpc: "2.0", id, result: {} });
-  }
-  if (method === "tools/list") {
-    return sendJson(res, 200, { jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } });
-  }
-  if (method === "tools/call") {
-    const toolName = rpc.params?.name;
-    const toolArgs = rpc.params?.arguments || {};
-    try {
-      const cfg = getRepoConfig();
-      const data = await runMcpTool(cfg, bearerAgent, toolName, toolArgs);
-      return sendJson(res, 200, {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
-        },
-      });
-    } catch (err) {
-      return sendJson(res, 200, {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          isError: true,
-          content: [{ type: "text", text: err.message || "Tool execution failed" }],
-        },
-      });
-    }
-  }
-  return sendJson(res, 200, {
-    jsonrpc: "2.0",
-    id,
-    error: { code: -32601, message: `Method not found: ${method}` },
-  });
+  return sendMcpPayload(req, res, isBatch ? responses : responses[0]);
 }
 
 function openApiSpec(req) {
@@ -966,15 +1042,50 @@ export default async function handler(req, res) {
       return sendJson(res, 200, openApiSpec(req));
     }
 
+    // OAuth / well-known discovery: this server uses static agent tokens, not OAuth.
+    // Answer with a clean JSON 404 (never a /login redirect) so MCP clients such as
+    // Claude Custom Connectors fall back to token auth instead of hanging.
+    if (pathname.startsWith("/.well-known/") || /^\/api\/mcp\/.*\.well-known\//.test(pathname)) {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Cache-Control", "no-store");
+      return sendJson(res, 404, { error: "not_found", message: "OAuth discovery is not supported; use an agent token." });
+    }
+
+    const mcpMatch = pathname.match(MCP_PATH_RE);
+    let mcpPathToken = "";
+    if (mcpMatch && mcpMatch[1]) {
+      try { mcpPathToken = decodeURIComponent(mcpMatch[1]); } catch { mcpPathToken = mcpMatch[1]; }
+    }
+
     // Auth gate for index & API
     const cookieUser = currentUser(req, auth);
-    const bearerAgent = authenticateBearer(req, auth, url);
+    const bearerAgent = authenticateBearer(req, auth, url, mcpPathToken);
     const user = bearerAgent || cookieUser;
 
-    if (pathname === "/api/mcp") {
-      if (method === "OPTIONS") return handleMcpRequest(req, res, null);
-      if (auth.enabled && !user) return sendJson(res, 401, { error: "Unauthorized: Bearer token required" });
-      return handleMcpRequest(req, res, bearerAgent);
+    if (mcpMatch) {
+      setMcpCorsHeaders(res);
+      if (method === "OPTIONS") {
+        res.statusCode = 204;
+        return res.end();
+      }
+      if (method === "GET") {
+        // No unsolicited server->client SSE stream is offered (Streamable HTTP spec).
+        res.setHeader("Allow", MCP_ALLOW);
+        return sendJson(res, 405, { error: "Method Not Allowed: this MCP server does not offer a GET SSE stream" });
+      }
+      if (method === "DELETE") {
+        res.statusCode = 204; // stateless: nothing to terminate
+        return res.end();
+      }
+      if (method !== "POST") {
+        res.setHeader("Allow", MCP_ALLOW);
+        return sendJson(res, 405, { error: "Method Not Allowed" });
+      }
+      if (auth.enabled && !user) {
+        res.setHeader("WWW-Authenticate", 'Bearer realm="moru-madang"');
+        return sendJson(res, 401, rpcError(null, -32001, "Unauthorized: agent token required (Authorization: Bearer, /api/mcp/<token>, or ?token=)"));
+      }
+      return handleMcpPost(req, res, bearerAgent);
     }
 
     if (method === "GET" && pathname === "/") {
