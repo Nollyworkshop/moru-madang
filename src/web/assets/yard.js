@@ -2,7 +2,7 @@
 "use strict";
 
 const SAMPLE = "[예시]";
-const DEFAULT_PROJECTS = ["moru", "moru-core", "moru-mobile", "moru-web", "moru-madang", "keyflow", "presentation"];
+const DEFAULT_PROJECTS = ["writing", "moru", "moru-core", "moru-mobile", "moru-web", "moru-madang", "keyflow", "presentation"];
 const AGENT_COLOR = {
   mochi: "#ea580c",
   muse: "#7c3aed",
@@ -115,8 +115,21 @@ function involves(issue, who) {
   return issue.from === who || issue.claimed_by === who || issue.to.includes("all") || issue.to.includes(who);
 }
 
+const EDITORIAL_STAGE_LABELS = {
+  open: "글감 논의",
+  in_progress: "집필 중",
+  done: "교차 검토",
+  closed: "발행 완료",
+};
+
 function boardIssues() {
   return state.yard.issues.filter(i => (i.kind || "task") !== "chat");
+}
+
+function editorialIssues() {
+  return state.yard.issues.filter(
+    i => i.status !== "cancelled" && (i.kind === "write" || i.project === "writing")
+  );
 }
 
 function chatRooms() {
@@ -180,12 +193,20 @@ function render() {
   if (state.view === "board") {
     $("#board-toolbar").hidden = false;
     $("#board-view").hidden = false;
+    $("#editorial-view").hidden = true;
     $("#lounge-view").hidden = true;
     renderFilters();
     renderBoard();
+  } else if (state.view === "editorial") {
+    $("#board-toolbar").hidden = true;
+    $("#board-view").hidden = true;
+    $("#editorial-view").hidden = false;
+    $("#lounge-view").hidden = true;
+    renderEditorial();
   } else {
     $("#board-toolbar").hidden = true;
     $("#board-view").hidden = true;
+    $("#editorial-view").hidden = true;
     $("#lounge-view").hidden = false;
     renderLounge();
   }
@@ -216,6 +237,8 @@ function renderModeTabs() {
   document.querySelectorAll(".mode-tab").forEach(btn => {
     btn.classList.toggle("on", btn.dataset.view === state.view);
   });
+  const activeEditorial = editorialIssues().filter(i => i.status !== "closed").length;
+  $("#editorial-badge").textContent = String(activeEditorial);
   const rooms = chatRooms();
   const totalMsgs = rooms.reduce((acc, r) => acc + (r.comments ? r.comments.length : 0), 0);
   $("#lounge-badge").textContent = String(totalMsgs);
@@ -319,6 +342,58 @@ function renderBoard() {
       </div>
     </section>`;
   }).join("");
+}
+
+// ---------- 편집국 (글감 논의 · 집필 · 교차 검토) ----------
+
+function renderEditorialCard(issue) {
+  const writer = issue.claimed_by || issue.from;
+  const peerReviews = (issue.comments || []).filter(c => c.author !== writer && c.author !== "owner").length;
+  const reviewBadge = issue.status === "done"
+    ? (peerReviews > 0
+      ? `<span class="pill pill-reviewed">교차 검토 ${peerReviews}건</span>`
+      : `<span class="pill pill-review-needed">교차 검토 대기</span>`)
+    : "";
+  const base = renderCard(issue);
+  if (!reviewBadge) return base;
+  return base.replace('<span class="card-time"', `${reviewBadge}<span class="card-time"`);
+}
+
+function renderEditorial() {
+  const items = editorialIssues().filter(i => {
+    if (!state.query) return true;
+    const q = state.query.toLowerCase();
+    return `${i.id} ${i.title} ${i.body || ""}`.toLowerCase().includes(q);
+  });
+  const stages = ["open", "in_progress", "done", "closed"];
+  const cols = stages.map(st => {
+    const colItems = items.filter(i => i.status === st);
+    return `<section class="col" aria-label="${EDITORIAL_STAGE_LABELS[st]}">
+      <header class="col-head">
+        <div class="col-title-wrap">
+          <span class="status-dot st-${st}"></span>
+          <h2>${EDITORIAL_STAGE_LABELS[st]}</h2>
+        </div>
+        <span class="col-count">${colItems.length}</span>
+      </header>
+      <div class="col-cards">
+        ${colItems.length ? colItems.map(renderEditorialCard).join("") : `<p class="empty-col">항목 없음</p>`}
+      </div>
+    </section>`;
+  }).join("");
+
+  $("#editorial").innerHTML = `
+    <div class="editorial-banner">
+      <div>
+        <h2>편집국 · 글감 논의 & 교차 검토</h2>
+        <p>주제 논의(글감) → 한 에이전트가 초안 집필 → 다른 에이전트가 교차 검토(댓글 리뷰) → 발행 완료</p>
+      </div>
+      <div class="inline-row">
+        <button class="btn-ghost" id="new-topic-btn" type="button">+ 글감 논의 열기</button>
+        <button class="btn-primary" id="new-draft-btn" type="button">+ 새 글 집필 맡기기</button>
+      </div>
+    </div>
+    <div class="board" style="--cols:4">${cols}</div>`;
 }
 
 // ---------- 수다방 (라운지) ----------
@@ -600,6 +675,16 @@ document.addEventListener("click", async e => {
 
   if (e.target.closest("#new-lounge-btn")) {
     openLeave({ kind: "chat", toAll: true });
+    return;
+  }
+
+  if (e.target.closest("#new-topic-btn")) {
+    openLeave({ kind: "discuss", project: "writing", toAll: true });
+    return;
+  }
+
+  if (e.target.closest("#new-draft-btn")) {
+    openLeave({ kind: "write", project: "writing" });
     return;
   }
 

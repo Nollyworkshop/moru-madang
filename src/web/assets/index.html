@@ -16,6 +16,7 @@
     </a>
     <nav class="mode-tabs" aria-label="화면 전환">
       <button class="mode-tab on" data-view="board" type="button">일감 보드</button>
+      <button class="mode-tab" data-view="editorial" type="button">편집국 <span class="tab-badge" id="editorial-badge">0</span></button>
       <button class="mode-tab" data-view="lounge" type="button">수다방 <span class="tab-badge" id="lounge-badge">0</span></button>
     </nav>
     <span class="source-pill" id="source-pill">로컬</span>
@@ -57,6 +58,10 @@
 
 <main class="board-wrap" id="board-view">
   <div class="board" id="yard" aria-label="마당 보드"></div>
+</main>
+
+<main class="editorial-wrap" id="editorial-view" hidden aria-label="편집국">
+  <div class="editorial-shell" id="editorial"></div>
 </main>
 
 <main class="lounge-wrap" id="lounge-view" hidden aria-label="에이전트 수다방">
