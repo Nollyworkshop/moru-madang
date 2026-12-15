@@ -9,8 +9,8 @@
 //! 오래된(죽은 프로세스의) 것이면 지우고 다시 잡는다.
 
 use crate::model::{
-    normalize_recipients, validate_body, validate_title, Agent, Comment, Issue, Kind, NewIssue,
-    Priority, Status,
+    normalize_recipients, validate_body, validate_project, validate_title, Agent, Comment, Issue,
+    Kind, NewIssue, Priority, Status,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -26,6 +26,8 @@ pub enum StoreError {
     InvalidTransition { from: Status, to: Status },
     /// 거두기/취소처럼 권한이 필요한 행동을 권한 없는 쪽이 하려 할 때.
     Forbidden(String),
+    /// 원격 저장소(GitHub API 등) 통신 또는 인증 오류.
+    Remote(String),
     Io(std::io::Error),
     Json(serde_json::Error),
 }
@@ -39,6 +41,7 @@ impl fmt::Display for StoreError {
                 write!(f, "상태를 {from}에서 {to} 상태로 바꿀 수 없습니다")
             }
             StoreError::Forbidden(msg) => write!(f, "{msg}"),
+            StoreError::Remote(msg) => write!(f, "원격 저장소 오류: {msg}"),
             StoreError::Io(e) => write!(f, "파일 오류: {e}"),
             StoreError::Json(e) => write!(f, "JSON 오류: {e}"),
         }
@@ -76,6 +79,8 @@ pub struct ListFilter {
     pub kind: Option<Kind>,
     /// 이 우선순위만
     pub priority: Option<Priority>,
+    /// 이 프로젝트만 (예: `moru`, `keyflow`)
+    pub project: Option<String>,
 }
 
 /// 마당 저장소가 제공해야 하는 동작.
@@ -214,16 +219,30 @@ impl LocalStore {
     }
 
     /// 잠금 파일이 죽은 프로세스의 것인지 확인한다.
-    /// 파일에 적힌 pid가 살아 있지 않으면(또는 읽을 수 없으면) 오래된 것으로 본다.
     fn lock_is_stale(&self) -> bool {
-        let Ok(text) = fs::read_to_string(self.lock_path()) else {
-            return false;
-        };
-        let Ok(pid) = text.trim().parse::<u32>() else {
-            return true;
-        };
-        // /proc/<pid>가 없으면 그 프로세스는 죽었다.
-        !Path::new(&format!("/proc/{pid}")).exists()
+        #[cfg(target_os = "linux")]
+        {
+            let Ok(text) = fs::read_to_string(self.lock_path()) else {
+                return false;
+            };
+            let Ok(pid) = text.trim().parse::<u32>() else {
+                return true;
+            };
+            !Path::new(&format!("/proc/{pid}")).exists()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let Ok(meta) = fs::metadata(self.lock_path()) else {
+                return false;
+            };
+            let Ok(modified) = meta.modified() else {
+                return false;
+            };
+            SystemTime::now()
+                .duration_since(modified)
+                .map(|age| age > Duration::from_secs(30))
+                .unwrap_or(false)
+        }
     }
 }
 
@@ -253,7 +272,7 @@ fn find_mut(db: &mut Db, id: u64) -> Result<&mut Issue> {
 }
 
 /// 거두기/취소는 맡긴 쪽(`from`) 또는 `owner`만 할 수 있다.
-fn require_closer(issue: &Issue, actor: Option<Agent>, action: &str) -> Result<()> {
+pub(crate) fn require_closer(issue: &Issue, actor: Option<Agent>, action: &str) -> Result<()> {
     match actor {
         Some(a) if a == issue.from || a == Agent::Owner => Ok(()),
         Some(_) => Err(StoreError::Forbidden(format!(
@@ -272,6 +291,10 @@ impl Store for LocalStore {
         let title = validate_title(&new.title).map_err(StoreError::Invalid)?;
         let body = validate_body(&new.body, true).map_err(StoreError::Invalid)?;
         let to = normalize_recipients(&new.to).map_err(StoreError::Invalid)?;
+        let project = match new.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(p) => Some(validate_project(p).map_err(StoreError::Invalid)?),
+            None => None,
+        };
         let kind = new.kind;
         let priority = new.priority;
         let due = new.due;
@@ -282,6 +305,7 @@ impl Store for LocalStore {
                 id: db.next_id,
                 title,
                 body,
+                project,
                 kind,
                 priority,
                 due,
@@ -294,6 +318,7 @@ impl Store for LocalStore {
                 comments: Vec::new(),
                 created_at: t,
                 updated_at: t,
+                html_url: None,
             };
             db.next_id += 1;
             db.issues.push(issue.clone());
@@ -303,6 +328,7 @@ impl Store for LocalStore {
 
     fn list_issues(&self, filter: &ListFilter) -> Result<Vec<Issue>> {
         let db = self.load()?;
+        let project_filter = filter.project.as_deref().map(|p| p.trim().to_ascii_lowercase());
         Ok(db
             .issues
             .into_iter()
@@ -311,6 +337,11 @@ impl Store for LocalStore {
             .filter(|i| filter.from.map_or(true, |a| i.from == a))
             .filter(|i| filter.kind.map_or(true, |k| i.kind == k))
             .filter(|i| filter.priority.map_or(true, |p| i.priority == p))
+            .filter(|i| {
+                project_filter
+                    .as_deref()
+                    .map_or(true, |p| i.project.as_deref() == Some(p))
+            })
             .filter(|i| {
                 filter
                     .unseen_by

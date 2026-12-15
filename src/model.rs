@@ -215,21 +215,45 @@ impl FromStr for Status {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-    /// 해달라는 일 (기본값)
+    /// 해달라는 작업 (기본값)
     #[default]
     Task,
+    /// 에이전트들과 함께 의견을 나누는 논의/토론
+    Discuss,
+    /// 글쓰기/문서/초안 작성
+    Write,
     /// 답만 필요한 질문. 답 댓글이 달리면 `done`
     Question,
-    /// 알림용. 받는 쪽이 읽었다는 표시만 하면 `done`, 작업 없음
+    /// 알림/공유용. 받는 쪽이 읽었다는 표시만 하면 `done`, 작업 없음
     Fyi,
 }
 
 impl Kind {
+    pub const ALL: [Kind; 5] = [
+        Kind::Task,
+        Kind::Discuss,
+        Kind::Write,
+        Kind::Question,
+        Kind::Fyi,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Task => "task",
+            Kind::Discuss => "discuss",
+            Kind::Write => "write",
             Kind::Question => "question",
             Kind::Fyi => "fyi",
+        }
+    }
+
+    pub fn label_ko(self) -> &'static str {
+        match self {
+            Kind::Task => "작업",
+            Kind::Discuss => "논의",
+            Kind::Write => "글쓰기",
+            Kind::Question => "질문",
+            Kind::Fyi => "공유",
         }
     }
 }
@@ -245,11 +269,13 @@ impl FromStr for Kind {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "task" => Ok(Kind::Task),
-            "question" => Ok(Kind::Question),
-            "fyi" => Ok(Kind::Fyi),
+            "task" | "작업" | "할일" => Ok(Kind::Task),
+            "discuss" | "discussion" | "논의" | "토론" => Ok(Kind::Discuss),
+            "write" | "writing" | "글쓰기" | "글" | "초안" => Ok(Kind::Write),
+            "question" | "질문" => Ok(Kind::Question),
+            "fyi" | "공유" | "알림" => Ok(Kind::Fyi),
             other => Err(format!(
-                "알 수 없는 종류 '{other}' (가능한 값: task, question, fyi)"
+                "알 수 없는 종류 '{other}' (가능한 값: task, discuss, write, question, fyi)"
             )),
         }
     }
@@ -315,6 +341,9 @@ pub struct Issue {
     pub id: u64,
     pub title: String,
     pub body: String,
+    /// 대상 프로젝트 슬러그 (선택, 예: `moru`, `moru-core`, `keyflow`)
+    #[serde(default)]
+    pub project: Option<String>,
     /// 일감 종류 (기본 `task`)
     #[serde(default)]
     pub kind: Kind,
@@ -341,17 +370,22 @@ pub struct Issue {
     pub comments: Vec<Comment>,
     pub created_at: u64,
     pub updated_at: u64,
+    /// 원격 GitHub 이슈 URL (GitHub 백엔드 사용 시)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html_url: Option<String>,
 }
 
 impl Issue {
-    /// GitHub 라벨로 옮길 때의 표현: `from:mochi`, `to:muse`, `status:in_progress`,
-    /// `kind:task`, `priority:normal`, `claimed:muse`.
+    /// GitHub 라벨로 옮길 때의 표현: `project:moru`, `from:mochi`, `to:muse`,
+    /// `status:in_progress`, `kind:task`, `priority:normal`, `claimed:muse`.
     pub fn labels(&self) -> Vec<String> {
-        let mut labels = vec![
-            format!("from:{}", self.from),
-            format!("kind:{}", self.kind),
-            format!("priority:{}", self.priority),
-        ];
+        let mut labels = Vec::new();
+        if let Some(p) = &self.project {
+            labels.push(format!("project:{p}"));
+        }
+        labels.push(format!("from:{}", self.from));
+        labels.push(format!("kind:{}", self.kind));
+        labels.push(format!("priority:{}", self.priority));
         labels.extend(self.to.iter().map(|a| format!("to:{a}")));
         if let Some(c) = self.claimed_by {
             labels.push(format!("claimed:{c}"));
@@ -381,6 +415,8 @@ impl Issue {
 pub struct NewIssue {
     pub title: String,
     pub body: String,
+    /// 대상 프로젝트 슬러그 (선택)
+    pub project: Option<String>,
     pub kind: Kind,
     pub priority: Priority,
     /// 기한 (Unix 초, 선택)
@@ -392,6 +428,31 @@ pub struct NewIssue {
 
 pub const MAX_TITLE_LEN: usize = 200;
 pub const MAX_BODY_LEN: usize = 20_000;
+pub const MAX_PROJECT_LEN: usize = 64;
+
+/// 프로젝트 슬러그 검증 및 정규화 (소문자, 영숫자/하이픈/밑줄/점만 허용).
+pub fn validate_project(project: &str) -> Result<String, String> {
+    let p = project.trim().to_ascii_lowercase();
+    if p.is_empty() {
+        return Err("프로젝트 이름이 비어 있습니다".into());
+    }
+    if p.len() > MAX_PROJECT_LEN {
+        return Err(format!("프로젝트 이름은 {MAX_PROJECT_LEN}자 이하여야 합니다"));
+    }
+    let first = p.chars().next().unwrap();
+    if !first.is_ascii_alphanumeric() {
+        return Err("프로젝트 이름은 영문 또는 숫자로 시작해야 합니다".into());
+    }
+    if !p
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(
+            "프로젝트 이름은 영문, 숫자, 하이픈(-), 밑줄(_), 점(.)만 사용할 수 있습니다".into(),
+        );
+    }
+    Ok(p)
+}
 
 /// 제목/본문 검증. 앞뒤 공백을 정리한 값을 돌려준다.
 pub fn validate_title(title: &str) -> Result<String, String> {

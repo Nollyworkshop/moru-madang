@@ -27,18 +27,49 @@ use std::sync::{Arc, Mutex};
 const INDEX_HTML: &str = include_str!("assets/index.html");
 const YARD_CSS: &str = include_str!("assets/yard.css");
 const YARD_JS: &str = include_str!("assets/yard.js");
-/// 모루(모루대) 모양 아이콘
-const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#2a1b12"/><path d="M5 11h22c0 3-3 5-8 5h-1v4h4v4H10v-4h4v-4h-2c-4 0-7-2-7-5z" fill="#c9ced3"/><circle cx="25" cy="7" r="2" fill="#ff8a3d"/></svg>"##;
+/// 모루(모루대) 모양 미니멀 아이콘
+const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0a0a0b"/><path d="M6 12h20c0 3-3 5-8 5h-1v3h4v3H11v-3h4v-3h-2c-4 0-7-2-7-5z" fill="#ffffff"/></svg>"##;
+
+/// 서버가 연결된 저장소 정보 (화면에 표시용).
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceInfo {
+    pub kind: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl Default for SourceInfo {
+    fn default() -> Self {
+        Self {
+            kind: "local".into(),
+            label: "로컬 JSON".into(),
+            url: None,
+        }
+    }
+}
 
 /// 서버가 함께 쓰는 저장소. 한 프로세스 안의 쓰기는 이 잠금으로 줄을 세운다.
 pub type SharedStore = Arc<Mutex<Box<dyn Store + Send>>>;
+
+#[derive(Clone)]
+struct AppState {
+    store: SharedStore,
+    source: SourceInfo,
+}
 
 pub fn shared(store: impl Store + Send + 'static) -> SharedStore {
     Arc::new(Mutex::new(Box::new(store)))
 }
 
-/// 마당 화면과 API를 담은 라우터.
+/// 마당 화면과 API를 담은 라우터 (기본 로컬 소스 표시).
 pub fn router(store: SharedStore) -> Router {
+    router_with_source(store, SourceInfo::default())
+}
+
+/// 저장소 출처 정보를 함께 표시하는 라우터.
+pub fn router_with_source(store: SharedStore, source: SourceInfo) -> Router {
+    let state = AppState { store, source };
     Router::new()
         .route("/", get(index))
         .route("/assets/yard.css", get(css))
@@ -51,7 +82,7 @@ pub fn router(store: SharedStore) -> Router {
         .route("/api/issues/{id}/status", post(set_status))
         .route("/api/issues/{id}/seen", post(mark_seen))
         .route("/api/issues/{id}/result", post(set_result))
-        .with_state(store)
+        .with_state(state)
 }
 
 // ---------- 화면에 보낼 모양 ----------
@@ -143,8 +174,24 @@ pub fn issue_view(issue: Issue) -> IssueView {
 }
 
 #[derive(Serialize)]
+pub struct KindView {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+pub fn kind_view(k: Kind) -> KindView {
+    KindView {
+        id: k.as_str(),
+        label: k.label_ko(),
+    }
+}
+
+#[derive(Serialize)]
 pub struct YardView {
+    pub source: SourceInfo,
     pub agents: Vec<AgentView>,
+    pub kinds: Vec<KindView>,
+    pub projects: Vec<String>,
     pub stages: Vec<StageView>,
     pub issues: Vec<IssueView>,
 }
@@ -170,6 +217,7 @@ impl From<StoreError> for ApiError {
             StoreError::Invalid(_) => StatusCode::BAD_REQUEST,
             StoreError::InvalidTransition { .. } => StatusCode::CONFLICT,
             StoreError::Forbidden(_) => StatusCode::FORBIDDEN,
+            StoreError::Remote(_) => StatusCode::BAD_GATEWAY,
             StoreError::Io(_) | StoreError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         ApiError(code, e.to_string())
@@ -211,19 +259,28 @@ async fn favicon() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/svg+xml")], FAVICON_SVG)
 }
 
-async fn yard(State(store): State<SharedStore>) -> ApiResult<YardView> {
-    let mut issues = lock(&store).list_issues(&ListFilter::default())?;
+async fn yard(State(state): State<AppState>) -> ApiResult<YardView> {
+    let mut issues = lock(&state.store).list_issues(&ListFilter::default())?;
     // 최근에 손댄 일감이 위로
     issues.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
+    let mut projects: Vec<String> = issues
+        .iter()
+        .filter_map(|i| i.project.clone())
+        .collect();
+    projects.sort();
+    projects.dedup();
     Ok(Json(YardView {
+        source: state.source,
         agents: Agent::ALL.into_iter().map(agent_view).collect(),
+        kinds: Kind::ALL.into_iter().map(kind_view).collect(),
+        projects,
         stages: Status::ALL.into_iter().map(stage_view).collect(),
         issues: issues.into_iter().map(issue_view).collect(),
     }))
 }
 
-async fn get_issue(State(store): State<SharedStore>, Path(id): Path<u64>) -> ApiResult<IssueView> {
-    Ok(Json(issue_view(lock(&store).get_issue(id)?)))
+async fn get_issue(State(state): State<AppState>, Path(id): Path<u64>) -> ApiResult<IssueView> {
+    Ok(Json(issue_view(lock(&state.store).get_issue(id)?)))
 }
 
 #[derive(Deserialize)]
@@ -231,6 +288,8 @@ pub struct CreateReq {
     pub title: String,
     #[serde(default)]
     pub body: String,
+    #[serde(default)]
+    pub project: Option<String>,
     pub from: String,
     #[serde(default)]
     pub to: Vec<String>,
@@ -244,7 +303,7 @@ pub struct CreateReq {
 }
 
 async fn create_issue(
-    State(store): State<SharedStore>,
+    State(state): State<AppState>,
     req: Result<Json<CreateReq>, JsonRejection>,
 ) -> Result<(StatusCode, Json<IssueView>), ApiError> {
     let Json(req) = req?;
@@ -269,9 +328,10 @@ async fn create_issue(
         Some(_) => return Err(bad("기한은 Unix 초 숫자 또는 RFC 3339 문자열로 적어 주세요".into())),
         None => None,
     };
-    let issue = lock(&store).create_issue(NewIssue {
+    let issue = lock(&state.store).create_issue(NewIssue {
         title: req.title,
         body: req.body,
+        project: req.project,
         kind,
         priority,
         due,
@@ -288,13 +348,13 @@ pub struct NoteReq {
 }
 
 async fn add_note(
-    State(store): State<SharedStore>,
+    State(state): State<AppState>,
     Path(id): Path<u64>,
     req: Result<Json<NoteReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
     let Json(req) = req?;
     let author: Agent = req.author.parse().map_err(bad)?;
-    Ok(Json(issue_view(lock(&store).add_comment(id, author, &req.body)?)))
+    Ok(Json(issue_view(lock(&state.store).add_comment(id, author, &req.body)?)))
 }
 
 #[derive(Deserialize)]
@@ -309,7 +369,7 @@ pub struct StatusReq {
 }
 
 async fn set_status(
-    State(store): State<SharedStore>,
+    State(state): State<AppState>,
     Path(id): Path<u64>,
     req: Result<Json<StatusReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
@@ -319,7 +379,7 @@ async fn set_status(
         Some(a) => Some(a.parse().map_err(bad)?),
         None => None,
     };
-    let mut store = lock(&store);
+    let mut store = lock(&state.store);
     if status == Status::Done {
         if let Some(r) = &req.result {
             store.set_result(id, r)?;
@@ -334,13 +394,13 @@ pub struct SeenReq {
 }
 
 async fn mark_seen(
-    State(store): State<SharedStore>,
+    State(state): State<AppState>,
     Path(id): Path<u64>,
     req: Result<Json<SeenReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
     let Json(req) = req?;
     let agent: Agent = req.agent.parse().map_err(bad)?;
-    Ok(Json(issue_view(lock(&store).mark_seen(id, agent)?)))
+    Ok(Json(issue_view(lock(&state.store).mark_seen(id, agent)?)))
 }
 
 #[derive(Deserialize)]
@@ -349,10 +409,10 @@ pub struct ResultReq {
 }
 
 async fn set_result(
-    State(store): State<SharedStore>,
+    State(state): State<AppState>,
     Path(id): Path<u64>,
     req: Result<Json<ResultReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
     let Json(req) = req?;
-    Ok(Json(issue_view(lock(&store).set_result(id, &req.result)?)))
+    Ok(Json(issue_view(lock(&state.store).set_result(id, &req.result)?)))
 }

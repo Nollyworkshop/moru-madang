@@ -57,11 +57,12 @@ async fn leave_note_and_move_through_the_yard() {
     assert!(yard["issues"].as_array().unwrap().is_empty());
 
     let (s, it, text) = call(&app, "POST", "/api/issues",
-        Some(json!({"title": "화덕 청소", "from": "owner", "to": ["mochi"], "body": "재를 치워 줘"}))).await;
+        Some(json!({"title": "화덕 청소", "project": "moru", "kind": "discuss", "from": "owner", "to": ["mochi"], "body": "재를 치워 줘"}))).await;
     assert_eq!(s, StatusCode::CREATED, "{text}");
     assert_eq!(it["status"], "open");
     assert_eq!(it["forge_name"], "맡겨짐");
-    assert_eq!(it["kind"], "task");
+    assert_eq!(it["project"], "moru");
+    assert_eq!(it["kind"], "discuss");
     assert_eq!(it["priority"], "normal");
     let id = it["id"].as_u64().unwrap();
     let next: Vec<&str> = it["next"].as_array().unwrap().iter().map(|n| n["status"].as_str().unwrap()).collect();

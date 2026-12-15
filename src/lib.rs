@@ -16,12 +16,15 @@
 //! - [`seed`]: 처음 열 때 쓰는 예시 일감
 //! - [`web`]: 마당을 웹으로 보여 주는 HTTP 서버 (axum)
 
+pub mod github_store;
 pub mod model;
 pub mod seed;
 pub mod store;
 pub mod web;
 
+pub use github_store::{resolve_github_token, validate_repo, GitHubIssueStore};
 pub use model::{
-    agent_for_github_login, parse_due, Agent, Comment, Issue, Kind, NewIssue, Priority, Status,
+    agent_for_github_login, parse_due, validate_project, Agent, Comment, Issue, Kind, NewIssue,
+    Priority, Status,
 };
 pub use store::{ListFilter, LocalStore, Store, StoreError};

@@ -15,7 +15,7 @@
 
 use clap::{Parser, Subcommand};
 use moru_madang::model::{parse_due, Kind, Priority, Status};
-use moru_madang::{Agent, Issue, ListFilter, LocalStore, NewIssue, Store};
+use moru_madang::{Agent, GitHubIssueStore, Issue, ListFilter, LocalStore, NewIssue, Store};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -31,9 +31,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 거두기/취소는 맡긴 쪽 또는 주인(owner)만 할 수 있습니다. -f 로 누가 하는지 적어 주세요."
 )]
 struct Cli {
-    /// 데이터 디렉터리 (기본: ./madang-data, 환경 변수 MADANG_DIR로도 지정 가능)
+    /// 데이터 디렉터리 (로컬 모드 기본: ./madang-data, 환경 변수 MADANG_DIR)
     #[arg(long, global = true, env = "MADANG_DIR", default_value = "madang-data")]
     dir: PathBuf,
+
+    /// GitHub 저장소 (예: taehwandev/moru-madang, 환경 변수 MADANG_GITHUB_REPO). 지정하면 비공개/공개 GitHub Issues를 원본으로 사용
+    #[arg(long, global = true, env = "MADANG_GITHUB_REPO")]
+    repo: Option<String>,
+
+    /// GitHub 토큰 (생략 시 MADANG_GITHUB_TOKEN, GITHUB_TOKEN, `gh auth token` 순으로 자동 탐색)
+    #[arg(long, global = true, env = "MADANG_GITHUB_TOKEN")]
+    github_token: Option<String>,
 
     /// JSON으로 출력
     #[arg(long, global = true)]
@@ -60,7 +68,10 @@ enum Command {
         /// 일감 내용
         #[arg(short, long, default_value = "")]
         body: String,
-        /// 일감 종류 (task, question, fyi)
+        /// 대상 프로젝트 슬러그 (예: moru, moru-core, keyflow, moru-web)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// 일감 종류 (task, discuss, write, question, fyi)
         #[arg(long, default_value = "task")]
         kind: Kind,
         /// 우선순위 (low, normal, high)
@@ -81,12 +92,15 @@ enum Command {
         /// 이 참여자가 맡긴 일감만
         #[arg(long)]
         from: Option<Agent>,
-        /// 이 종류만 (task, question, fyi)
+        /// 이 종류만 (task, discuss, write, question, fyi)
         #[arg(long)]
         kind: Option<Kind>,
         /// 이 우선순위만 (low, normal, high)
         #[arg(long)]
         priority: Option<Priority>,
+        /// 이 프로젝트만 (예: moru, keyflow)
+        #[arg(short, long)]
+        project: Option<String>,
         /// 이 참여자에게 왔는데 아직 읽지 않은 일감만 (--to 와 함께 쓴다)
         #[arg(long)]
         unseen: bool,
@@ -164,12 +178,40 @@ enum Command {
     },
     /// 마당이 비어 있으면 예시 일감([예시]로 시작)을 넣기
     Seed,
+    /// GitHub 저장소에 표준 마당 라벨(from:*, to:*, kind:*, priority:*, status:*)을 미리 생성
+    InitLabels,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let mut store = LocalStore::new(&cli.dir);
-    match run(&cli, &mut store) {
+    if matches!(cli.command, Command::InitLabels) {
+        let Some(repo) = cli.repo.as_deref() else {
+            eprintln!("오류: init-labels는 --repo <owner/repo> 또는 MADANG_GITHUB_REPO가 필요합니다");
+            return ExitCode::FAILURE;
+        };
+        return match GitHubIssueStore::from_env(repo, cli.github_token.as_deref())
+            .and_then(|s| s.sync_standard_labels())
+        {
+            Ok(n) => {
+                println!("저장소 '{repo}'에 새 마당 라벨 {n}개를 생성했습니다 (기존 라벨은 유지)");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("오류: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let res = if let Some(repo) = cli.repo.as_deref() {
+        match GitHubIssueStore::from_env(repo, cli.github_token.as_deref()) {
+            Ok(mut store) => run(&cli, &mut store),
+            Err(e) => Err(e.to_string()),
+        }
+    } else {
+        let mut store = LocalStore::new(&cli.dir);
+        run(&cli, &mut store)
+    };
+    match res {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("오류: {msg}");
@@ -185,13 +227,14 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
+fn run<S: Store>(cli: &Cli, store: &mut S) -> Result<(), String> {
     match &cli.command {
         Command::Leave {
             title,
             from,
             to,
             body,
+            project,
             kind,
             priority,
             due,
@@ -204,6 +247,7 @@ fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
                 .create_issue(NewIssue {
                     title: title.clone(),
                     body: body.clone(),
+                    project: project.clone(),
                     kind: *kind,
                     priority: *priority,
                     due,
@@ -228,6 +272,7 @@ fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
             from,
             kind,
             priority,
+            project,
             unseen,
             all,
         } => {
@@ -240,6 +285,7 @@ fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
                 from: *from,
                 kind: *kind,
                 priority: *priority,
+                project: project.clone(),
                 unseen_by: if *unseen { *to } else { None },
             };
             let mut issues = store.list_issues(&filter).map_err(|e| e.to_string())?;
@@ -311,6 +357,7 @@ fn run(cli: &Cli, store: &mut LocalStore) -> Result<(), String> {
                 println!("예시 일감 {n}개를 마당에 놓았습니다 (제목이 [예시]로 시작합니다)");
             }
         }
+        Command::InitLabels => unreachable!(),
     }
     Ok(())
 }
@@ -322,9 +369,9 @@ fn require_actor(from: Option<Agent>, action: &str) -> Result<Agent, String> {
     })
 }
 
-fn change_status(
+fn change_status<S: Store>(
     cli: &Cli,
-    store: &mut LocalStore,
+    store: &mut S,
     id: u64,
     status: Status,
     actor: Option<Agent>,
@@ -405,6 +452,9 @@ fn print_issue(cli: &Cli, i: &Issue, with_comments: bool) -> Result<(), String> 
         return Ok(());
     }
     println!("일감 #{} {}", i.id, i.title);
+    if let Some(p) = &i.project {
+        println!("  프로젝트: {p}");
+    }
     println!("  상태: {}", i.status.label());
     println!("  종류: {}   우선순위: {}", i.kind, i.priority);
     println!("  맡긴 쪽: {}   받는 쪽: {}", i.from, recipients(i));

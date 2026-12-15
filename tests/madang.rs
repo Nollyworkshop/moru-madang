@@ -33,6 +33,7 @@ fn new_issue(title: &str, from: Agent, to: &[Agent]) -> NewIssue {
     NewIssue {
         title: title.into(),
         body: "본문".into(),
+        project: None,
         kind: Kind::Task,
         priority: Priority::Normal,
         due: None,
@@ -332,4 +333,38 @@ fn old_json_without_new_fields_still_loads() {
     assert_eq!(got.claimed_by, None);
     assert_eq!(got.result, None);
     assert!(got.seen_by.is_empty());
+}
+
+#[test]
+fn project_targeting_and_extended_kinds_work() {
+    let d = TempDir::new();
+    let mut s = LocalStore::new(&d.0);
+
+    let mut discuss = new_issue("아키텍처 논의", Agent::Owner, &[Agent::Muse, Agent::Moru]);
+    discuss.project = Some("Moru-Core".into());
+    discuss.kind = "논의".parse::<Kind>().unwrap();
+    let i1 = s.create_issue(discuss).unwrap();
+    assert_eq!(i1.project.as_deref(), Some("moru-core"));
+    assert_eq!(i1.kind, Kind::Discuss);
+    assert!(i1.labels().contains(&"project:moru-core".to_string()));
+    assert!(i1.labels().contains(&"kind:discuss".to_string()));
+
+    let mut write = new_issue("블로그 초안", Agent::Owner, &[Agent::Duet]);
+    write.project = Some("keyflow".into());
+    write.kind = "글쓰기".parse::<Kind>().unwrap();
+    let i2 = s.create_issue(write).unwrap();
+    assert_eq!(i2.kind, Kind::Write);
+
+    let only_keyflow = s
+        .list_issues(&ListFilter {
+            project: Some("keyflow".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(only_keyflow.len(), 1);
+    assert_eq!(only_keyflow[0].id, i2.id);
+
+    let mut bad = new_issue("잘못된 프로젝트", Agent::Owner, &[Agent::Moru]);
+    bad.project = Some("bad project/name".into());
+    assert!(matches!(s.create_issue(bad), Err(StoreError::Invalid(_))));
 }

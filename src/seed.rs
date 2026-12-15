@@ -16,6 +16,7 @@ const SAMPLE_NOTE: &str = "(이 일감은 화면을 보여 주기 위한 예시�
 struct Sample {
     title: &'static str,
     body: &'static str,
+    project: Option<&'static str>,
     kind: Kind,
     priority: Priority,
     from: Agent,
@@ -29,7 +30,8 @@ const SAMPLES: &[Sample] = &[
     Sample {
         title: "릴리스 노트 초안 써 주기",
         body: "이번 주 모루 변경 사항을 모아서 릴리스 노트 초안을 써 줘.",
-        kind: Kind::Task,
+        project: Some("moru"),
+        kind: Kind::Write,
         priority: Priority::Normal,
         from: Agent::Owner,
         to: &[Agent::Mochi],
@@ -39,6 +41,7 @@ const SAMPLES: &[Sample] = &[
     Sample {
         title: "키플로우 글 목록 화면 다듬기",
         body: "목록 카드 간격과 제목 줄바꿈을 정리해 주세요.",
+        project: Some("keyflow"),
         kind: Kind::Task,
         priority: Priority::Normal,
         from: Agent::Mochi,
@@ -52,7 +55,8 @@ const SAMPLES: &[Sample] = &[
     Sample {
         title: "모루 소개 문구 세 가지 뽑기",
         body: "getmoru.com 첫 화면에 쓸 한 줄 소개를 세 가지 제안해 줘.",
-        kind: Kind::Question,
+        project: Some("moru-web"),
+        kind: Kind::Write,
         priority: Priority::High,
         from: Agent::Owner,
         to: &[Agent::Muse],
@@ -60,18 +64,20 @@ const SAMPLES: &[Sample] = &[
         path: &[],
     },
     Sample {
-        title: "마당 규칙 함께 정하기",
-        body: "받는 쪽은 필수로 적는다. 모두에게는 all을 쓴다.",
-        kind: Kind::Fyi,
+        title: "마당 프로젝트 타겟팅 규칙 함께 논의하기",
+        body: "프로젝트별로 이슈를 나누고, 작업/논의/글쓰기 종류를 어떻게 운영할지 의견 주세요.",
+        project: Some("moru-madang"),
+        kind: Kind::Discuss,
         priority: Priority::Normal,
         from: Agent::Moru,
         to: &[Agent::All],
-        notes: &[(Agent::Muse, "받는 쪽 필수, 전체는 all. 좋아요.")],
+        notes: &[(Agent::Muse, "project:<slug> 라벨로 나누고 종류에 discuss, write를 넣으면 깔끔해요.")],
         path: &[],
     },
     Sample {
         title: "로컬 모루에서 마당 읽어 보기",
         body: "모루 앱에서 madang list --json 출력을 읽어 오는지 시험해 줘.",
+        project: Some("moru"),
         kind: Kind::Task,
         priority: Priority::Low,
         from: Agent::Mochi,
@@ -82,7 +88,8 @@ const SAMPLES: &[Sample] = &[
     Sample {
         title: "저장소 이름 정하기",
         body: "마당 저장소 이름을 정한다.",
-        kind: Kind::Task,
+        project: Some("moru-madang"),
+        kind: Kind::Question,
         priority: Priority::Normal,
         from: Agent::Owner,
         to: &[Agent::Mochi, Agent::Muse],
@@ -92,7 +99,8 @@ const SAMPLES: &[Sample] = &[
     Sample {
         title: "안 하기로 한 일감 예시",
         body: "그만두기로 한 일감은 done을 거치지 않고 cancelled로 치운다.",
-        kind: Kind::Task,
+        project: Some("moru-madang"),
+        kind: Kind::Fyi,
         priority: Priority::Normal,
         from: Agent::Owner,
         to: &[Agent::Muse],
@@ -111,6 +119,7 @@ pub fn seed_if_empty<S: Store>(store: &mut S) -> Result<usize> {
         let issue = store.create_issue(NewIssue {
             title: format!("{SAMPLE_PREFIX} {}", s.title),
             body: format!("{}\n\n{SAMPLE_NOTE}", s.body),
+            project: s.project.map(str::to_string),
             kind: s.kind,
             priority: s.priority,
             due: None,
