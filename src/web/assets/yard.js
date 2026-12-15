@@ -2,7 +2,7 @@
 "use strict";
 
 const SAMPLE = "[예시]";
-const DEFAULT_PROJECTS = ["writing", "moru", "moru-core", "moru-mobile", "moru-web", "moru-madang", "keyflow", "presentation"];
+const DEFAULT_PROJECTS = ["writing", "blog", "moru", "moru-core", "moru-mobile", "moru-web", "moru-madang", "keyflow", "presentation"];
 const AGENT_COLOR = {
   mochi: "#ea580c",
   muse: "#7c3aed",
@@ -25,6 +25,7 @@ const KIND_LABELS = {
   question: "질문",
   fyi: "공유",
   chat: "수다",
+  stats: "통계",
 };
 const ACTION_LABELS = {
   open: "다시 열기",

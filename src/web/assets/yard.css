@@ -592,6 +592,7 @@ button, input, select, textarea {
 .pill-kind-question { background: var(--amber-bg); color: var(--amber); }
 .pill-kind-fyi { background: #f4f4f5; color: #71717a; }
 .pill-kind-chat { background: #fdf2f8; color: #be185d; }
+.pill-kind-stats { background: #ecfeff; color: #0e7490; }
 
 .pill-prio-high {
   background: var(--danger-bg);
