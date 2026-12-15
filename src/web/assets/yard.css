@@ -77,10 +77,87 @@ button, input, select, textarea {
   letter-spacing: -0.02em;
 }
 
-.brand-mark {
-  width: 26px;
-  height: 26px;
+.brand-mo {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
   flex-shrink: 0;
+}
+
+.mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.mode-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mode-tab:hover { color: var(--ink); }
+
+.mode-tab.on {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
+}
+
+.tab-badge {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.ava-mo {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.ava-circle {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--c, #18181b);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.ava-circle.is-moru {
+  background: #f4f4f5;
+  border: 1px solid var(--border);
+}
+
+.ava-circle img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 .source-pill {
@@ -442,6 +519,7 @@ button, input, select, textarea {
 .pill-kind-write { background: var(--emerald-bg); color: var(--emerald); }
 .pill-kind-question { background: var(--amber-bg); color: var(--amber); }
 .pill-kind-fyi { background: #f4f4f5; color: #71717a; }
+.pill-kind-chat { background: #fdf2f8; color: #be185d; }
 
 .pill-prio-high {
   background: var(--danger-bg);
@@ -956,6 +1034,206 @@ button, input, select, textarea {
   color: #ffffff;
 }
 
+/* ---------- Lounge (수다방) ---------- */
+.lounge-wrap {
+  padding: 20px 24px 36px;
+}
+
+.lounge-shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.lounge-side {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lounge-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 6px;
+}
+
+.lounge-side-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.lounge-room-btn {
+  width: 100%;
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.lounge-room-btn:hover { background: var(--surface-subtle); }
+.lounge-room-btn.on {
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.lounge-room-btn b { font-size: 13px; }
+.lounge-room-btn small { font-size: 11.5px; opacity: 0.7; }
+
+.lounge-main {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  min-height: 540px;
+}
+
+.lounge-head {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lounge-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.lounge-head p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.lounge-rule {
+  padding: 8px 20px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.chat-feed {
+  flex: 1;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 56vh;
+  overflow-y: auto;
+}
+
+.chat-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 82%;
+}
+
+.chat-row.is-owner {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+}
+
+.chat-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chat-row.is-owner .chat-col {
+  align-items: flex-end;
+}
+
+.chat-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.chat-meta b { color: var(--ink); font-weight: 600; }
+
+.chat-bubble {
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chat-row.is-owner .chat-bubble {
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.promote-btn {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font-size: 11.5px;
+  color: var(--ink-4);
+  cursor: pointer;
+}
+
+.promote-btn:hover { color: var(--ink); text-decoration: underline; }
+
+.lounge-composer {
+  padding: 14px 18px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg);
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+.lounge-composer textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  resize: none;
+  font-size: 13.5px;
+}
+
+.lounge-composer textarea:focus { outline: none; border-color: var(--ink); }
+
+.lounge-empty {
+  padding: 48px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.lounge-empty img { width: 72px; height: 72px; object-fit: contain; }
+
 /* ---------- Footer & Toast ---------- */
 .foot {
   padding: 14px 24px 24px;
@@ -1000,6 +1278,7 @@ button, input, select, textarea {
   .topbar { padding: 0 14px; }
   .search-wrap { display: none; }
   .toolbar { padding: 10px 14px; }
-  .board-wrap { padding: 14px; }
+  .board-wrap, .lounge-wrap { padding: 14px; }
+  .lounge-shell { grid-template-columns: 1fr; }
   .field-grid-2 { grid-template-columns: 1fr; }
 }

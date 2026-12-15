@@ -41,6 +41,88 @@ async fn page_and_assets_are_served() {
     assert!(js.contains("/api/yard"));
     let (s, _, _) = call(&app, "GET", "/assets/yard.css", None).await;
     assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = call(&app, "GET", "/assets/mo.png", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn passcode_auth_blocks_unauthenticated_and_allows_logged_in_session() {
+    use axum::http::header::{COOKIE, SET_COOKIE};
+    use moru_madang::web::auth::AuthConfig;
+    use moru_madang::web::SourceInfo;
+
+    let dir = temp_dir("auth");
+    let app = web::router_with_options(
+        web::shared(LocalStore::new(&dir)),
+        SourceInfo::default(),
+        AuthConfig {
+            passcode: Some("test-pass-1234".into()),
+            github_oauth: None,
+        },
+    );
+
+    // 미인증 요청은 / -> /login 리다이렉트, /api/yard -> 401
+    let (s, _, _) = call(&app, "GET", "/", None).await;
+    assert!(s.is_redirection());
+    let (s, _, _) = call(&app, "GET", "/api/yard", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // 틀린 패스코드 -> 401
+    let (s, _, _) = call(&app, "POST", "/auth/login", Some(json!({"passcode": "wrong"}))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // 맞는 패스코드 -> 쿠키 발급
+    let login_req = Request::builder()
+        .method("POST")
+        .uri("/auth/login")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"passcode": "test-pass-1234"}).to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(login_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let set_cookie = res
+        .headers()
+        .get(SET_COOKIE)
+        .expect("session cookie")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+
+    // 쿠키 포함 시 /api/yard 통과
+    let authed_req = Request::builder()
+        .method("GET")
+        .uri("/api/yard")
+        .header(COOKIE, &cookie_pair)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(authed_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let yard: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(yard["auth"]["enabled"], true);
+    assert_eq!(yard["auth"]["user"], "owner");
+
+    // 로그아웃 후 다시 401
+    let logout_req = Request::builder()
+        .method("POST")
+        .uri("/auth/logout")
+        .header(COOKIE, &cookie_pair)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(logout_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let after_req = Request::builder()
+        .method("GET")
+        .uri("/api/yard")
+        .header(COOKIE, &cookie_pair)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(after_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

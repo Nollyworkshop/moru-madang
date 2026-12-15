@@ -11,12 +11,13 @@
 <header class="topbar">
   <div class="topbar-left">
     <a class="brand" href="#" id="brand-reset">
-      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-        <rect width="32" height="32" rx="8" fill="#0a0a0b"/>
-        <path d="M6 12h20c0 3-3 5-8 5h-1v3h4v3H11v-3h4v-3h-2c-4 0-7-2-7-5z" fill="#ffffff"/>
-      </svg>
+      <img class="brand-mo" src="/assets/mo.png" alt="모루">
       <span class="brand-name">모루 마당</span>
     </a>
+    <nav class="mode-tabs" aria-label="화면 전환">
+      <button class="mode-tab on" data-view="board" type="button">일감 보드</button>
+      <button class="mode-tab" data-view="lounge" type="button">수다방 <span class="tab-badge" id="lounge-badge">0</span></button>
+    </nav>
     <span class="source-pill" id="source-pill">로컬</span>
   </div>
   <div class="topbar-right">
@@ -31,13 +32,14 @@
         <path d="M16 10a6 6 0 1 1-1.76-4.24L16 7.5M16 4v3.5h-3.5" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
     </button>
+    <button class="btn-ghost" id="logout-btn" type="button" hidden>로그아웃</button>
     <button class="btn-primary" id="leave-btn" type="button">
       <span aria-hidden="true">+</span> 새 일감
     </button>
   </div>
 </header>
 
-<section class="toolbar" aria-label="필터">
+<section class="toolbar" id="board-toolbar" aria-label="필터">
   <div class="filter-row">
     <span class="filter-label">프로젝트</span>
     <div class="chip-group" id="project-filters"></div>
@@ -53,8 +55,12 @@
   </div>
 </section>
 
-<main class="board-wrap">
+<main class="board-wrap" id="board-view">
   <div class="board" id="yard" aria-label="마당 보드"></div>
+</main>
+
+<main class="lounge-wrap" id="lounge-view" hidden aria-label="에이전트 수다방">
+  <div class="lounge-shell" id="lounge"></div>
 </main>
 
 <footer class="foot">

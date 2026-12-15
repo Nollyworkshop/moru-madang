@@ -13,12 +13,15 @@
 //! 거두기/취소는 맡긴 쪽 또는 `owner`만 할 수 있어서, 상태 바꾸기 요청에는
 //! `actor`를 함께 보낸다.
 
+pub mod auth;
+
 use crate::model::{Agent, Issue, Kind, NewIssue, Priority, Status};
 use crate::store::{ListFilter, Store, StoreError};
+use auth::{AuthConfig, AuthManager};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
-use axum::http::{header, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -27,6 +30,7 @@ use std::sync::{Arc, Mutex};
 const INDEX_HTML: &str = include_str!("assets/index.html");
 const YARD_CSS: &str = include_str!("assets/yard.css");
 const YARD_JS: &str = include_str!("assets/yard.js");
+const MO_PNG: &[u8] = include_bytes!("assets/mo.png");
 /// 모루(모루대) 모양 미니멀 아이콘
 const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0a0a0b"/><path d="M6 12h20c0 3-3 5-8 5h-1v3h4v3H11v-3h4v-3h-2c-4 0-7-2-7-5z" fill="#ffffff"/></svg>"##;
 
@@ -56,24 +60,40 @@ pub type SharedStore = Arc<Mutex<Box<dyn Store + Send>>>;
 struct AppState {
     store: SharedStore,
     source: SourceInfo,
+    auth: AuthManager,
 }
 
 pub fn shared(store: impl Store + Send + 'static) -> SharedStore {
     Arc::new(Mutex::new(Box::new(store)))
 }
 
-/// 마당 화면과 API를 담은 라우터 (기본 로컬 소스 표시).
+/// 마당 화면과 API를 담은 라우터 (기본 로컬 소스 표시, 인증 꺼짐).
 pub fn router(store: SharedStore) -> Router {
-    router_with_source(store, SourceInfo::default())
+    router_with_options(store, SourceInfo::default(), AuthConfig::default())
 }
 
-/// 저장소 출처 정보를 함께 표시하는 라우터.
+/// 저장소 출처 정보를 함께 표시하는 라우터 (인증 꺼짐).
 pub fn router_with_source(store: SharedStore, source: SourceInfo) -> Router {
-    let state = AppState { store, source };
+    router_with_options(store, source, AuthConfig::default())
+}
+
+/// 저장소 출처 + 외부 접속 잠금(GitHub OAuth / 패스코드) 설정을 함께 받는 라우터.
+pub fn router_with_options(store: SharedStore, source: SourceInfo, auth: AuthConfig) -> Router {
+    let state = AppState {
+        store,
+        source,
+        auth: AuthManager::new(auth),
+    };
     Router::new()
         .route("/", get(index))
+        .route("/login", get(login_page))
+        .route("/auth/login", post(auth_login))
+        .route("/auth/logout", post(auth_logout))
+        .route("/auth/github", get(auth_github))
+        .route("/auth/github/callback", get(auth_github_callback))
         .route("/assets/yard.css", get(css))
         .route("/assets/yard.js", get(js))
+        .route("/assets/mo.png", get(mo_png))
         .route("/favicon.svg", get(favicon))
         .route("/api/yard", get(yard))
         .route("/api/issues", post(create_issue))
@@ -187,8 +207,16 @@ pub fn kind_view(k: Kind) -> KindView {
 }
 
 #[derive(Serialize)]
+pub struct AuthStatusView {
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+}
+
+#[derive(Serialize)]
 pub struct YardView {
     pub source: SourceInfo,
+    pub auth: AuthStatusView,
     pub agents: Vec<AgentView>,
     pub kinds: Vec<KindView>,
     pub projects: Vec<String>,
@@ -241,10 +269,123 @@ fn lock(store: &SharedStore) -> std::sync::MutexGuard<'_, Box<dyn Store + Send>>
     store.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<Option<String>, ApiError> {
+    if !state.auth.is_enabled() {
+        return Ok(None);
+    }
+    match state.auth.current_user(headers) {
+        Some(user) => Ok(Some(user)),
+        None => Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "로그인이 필요합니다".into(),
+        )),
+    }
+}
+
 // ---------- 핸들러 ----------
 
-async fn index() -> Html<&'static str> {
-    Html(INDEX_HTML)
+async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if state.auth.is_enabled() && state.auth.current_user(&headers).is_none() {
+        return Redirect::to("/login").into_response();
+    }
+    Html(INDEX_HTML).into_response()
+}
+
+async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !state.auth.is_enabled() || state.auth.current_user(&headers).is_some() {
+        return Redirect::to("/").into_response();
+    }
+    Html(auth::login_page_html(&state.auth.config, None)).into_response()
+}
+
+#[derive(Deserialize)]
+struct PasscodeReq {
+    passcode: String,
+}
+
+async fn auth_login(
+    State(state): State<AppState>,
+    req: Result<Json<PasscodeReq>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(req) = req?;
+    if !state.auth.config.verify_passcode(&req.passcode) {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "패스코드가 올바르지 않습니다".into(),
+        ));
+    }
+    let token = state.auth.create_session("owner");
+    let mut res = (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response();
+    if let Ok(val) = HeaderValue::from_str(&state.auth.session_cookie_header(&token)) {
+        res.headers_mut().append(auth::set_cookie_header_name(), val);
+    }
+    Ok(res)
+}
+
+async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    state.auth.revoke_from_headers(&headers);
+    let mut res = (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response();
+    if let Ok(val) = HeaderValue::from_str(&state.auth.clear_session_cookie_header()) {
+        res.headers_mut().append(auth::set_cookie_header_name(), val);
+    }
+    res
+}
+
+async fn auth_github(State(state): State<AppState>) -> Response {
+    let oauth_state = auth::random_hex(16);
+    let Some(url) = state.auth.github_authorize_url(&oauth_state) else {
+        return (StatusCode::NOT_FOUND, "GitHub OAuth가 설정되지 않았습니다").into_response();
+    };
+    let mut res = Redirect::to(&url).into_response();
+    if let Ok(val) = HeaderValue::from_str(&state.auth.oauth_state_cookie_header(&oauth_state)) {
+        res.headers_mut().append(auth::set_cookie_header_name(), val);
+    }
+    res
+}
+
+#[derive(Deserialize)]
+struct OAuthCallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+}
+
+async fn auth_github_callback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<OAuthCallbackQuery>,
+) -> Response {
+    let (Some(code), Some(oauth_state)) = (q.code.as_deref(), q.state.as_deref()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Html(auth::login_page_html(&state.auth.config, Some("GitHub 로그인 응답이 올바르지 않습니다"))),
+        )
+            .into_response();
+    };
+    if !state.auth.verify_oauth_state(&headers, oauth_state) {
+        return (
+            StatusCode::FORBIDDEN,
+            Html(auth::login_page_html(&state.auth.config, Some("로그인 상태 검증(CSRF)에 실패했습니다. 다시 시도해 주세요."))),
+        )
+            .into_response();
+    }
+    match state.auth.exchange_github_code(code) {
+        Ok(login) => {
+            let token = state.auth.create_session(login);
+            let mut res = Redirect::to("/").into_response();
+            if let Ok(val) = HeaderValue::from_str(&state.auth.clear_oauth_state_cookie_header()) {
+                res.headers_mut().append(auth::set_cookie_header_name(), val);
+            }
+            if let Ok(val) = HeaderValue::from_str(&state.auth.session_cookie_header(&token)) {
+                res.headers_mut().append(auth::set_cookie_header_name(), val);
+            }
+            res
+        }
+        Err(msg) => (
+            StatusCode::FORBIDDEN,
+            Html(auth::login_page_html(&state.auth.config, Some(&msg))),
+        )
+            .into_response(),
+    }
 }
 
 async fn css() -> impl IntoResponse {
@@ -255,11 +396,16 @@ async fn js() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], YARD_JS)
 }
 
+async fn mo_png() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/png")], MO_PNG)
+}
+
 async fn favicon() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/svg+xml")], FAVICON_SVG)
 }
 
-async fn yard(State(state): State<AppState>) -> ApiResult<YardView> {
+async fn yard(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<YardView> {
+    let user = require_auth(&state, &headers)?;
     let mut issues = lock(&state.store).list_issues(&ListFilter::default())?;
     // 최근에 손댄 일감이 위로
     issues.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
@@ -271,6 +417,10 @@ async fn yard(State(state): State<AppState>) -> ApiResult<YardView> {
     projects.dedup();
     Ok(Json(YardView {
         source: state.source,
+        auth: AuthStatusView {
+            enabled: state.auth.is_enabled(),
+            user,
+        },
         agents: Agent::ALL.into_iter().map(agent_view).collect(),
         kinds: Kind::ALL.into_iter().map(kind_view).collect(),
         projects,
@@ -279,7 +429,12 @@ async fn yard(State(state): State<AppState>) -> ApiResult<YardView> {
     }))
 }
 
-async fn get_issue(State(state): State<AppState>, Path(id): Path<u64>) -> ApiResult<IssueView> {
+async fn get_issue(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+) -> ApiResult<IssueView> {
+    require_auth(&state, &headers)?;
     Ok(Json(issue_view(lock(&state.store).get_issue(id)?)))
 }
 
@@ -304,8 +459,10 @@ pub struct CreateReq {
 
 async fn create_issue(
     State(state): State<AppState>,
+    headers: HeaderMap,
     req: Result<Json<CreateReq>, JsonRejection>,
 ) -> Result<(StatusCode, Json<IssueView>), ApiError> {
+    require_auth(&state, &headers)?;
     let Json(req) = req?;
     let from: Agent = req.from.parse().map_err(bad)?;
     let to = req
@@ -349,9 +506,11 @@ pub struct NoteReq {
 
 async fn add_note(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<u64>,
     req: Result<Json<NoteReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
+    require_auth(&state, &headers)?;
     let Json(req) = req?;
     let author: Agent = req.author.parse().map_err(bad)?;
     Ok(Json(issue_view(lock(&state.store).add_comment(id, author, &req.body)?)))
@@ -370,9 +529,11 @@ pub struct StatusReq {
 
 async fn set_status(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<u64>,
     req: Result<Json<StatusReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
+    require_auth(&state, &headers)?;
     let Json(req) = req?;
     let status: Status = req.status.parse().map_err(bad)?;
     let actor: Option<Agent> = match &req.actor {
@@ -395,9 +556,11 @@ pub struct SeenReq {
 
 async fn mark_seen(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<u64>,
     req: Result<Json<SeenReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
+    require_auth(&state, &headers)?;
     let Json(req) = req?;
     let agent: Agent = req.agent.parse().map_err(bad)?;
     Ok(Json(issue_view(lock(&state.store).mark_seen(id, agent)?)))
@@ -410,9 +573,11 @@ pub struct ResultReq {
 
 async fn set_result(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<u64>,
     req: Result<Json<ResultReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
+    require_auth(&state, &headers)?;
     let Json(req) = req?;
     Ok(Json(issue_view(lock(&state.store).set_result(id, &req.result)?)))
 }

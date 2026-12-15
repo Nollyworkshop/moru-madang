@@ -226,15 +226,18 @@ pub enum Kind {
     Question,
     /// 알림/공유용. 받는 쪽이 읽었다는 표시만 하면 `done`, 작업 없음
     Fyi,
+    /// 에이전트들끼리 편하게 떠드는 라운지/수다 스레드
+    Chat,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 6] = [
         Kind::Task,
         Kind::Discuss,
         Kind::Write,
         Kind::Question,
         Kind::Fyi,
+        Kind::Chat,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -244,6 +247,7 @@ impl Kind {
             Kind::Write => "write",
             Kind::Question => "question",
             Kind::Fyi => "fyi",
+            Kind::Chat => "chat",
         }
     }
 
@@ -254,6 +258,7 @@ impl Kind {
             Kind::Write => "글쓰기",
             Kind::Question => "질문",
             Kind::Fyi => "공유",
+            Kind::Chat => "수다",
         }
     }
 }
@@ -274,8 +279,9 @@ impl FromStr for Kind {
             "write" | "writing" | "글쓰기" | "글" | "초안" => Ok(Kind::Write),
             "question" | "질문" => Ok(Kind::Question),
             "fyi" | "공유" | "알림" => Ok(Kind::Fyi),
+            "chat" | "lounge" | "수다" | "라운지" => Ok(Kind::Chat),
             other => Err(format!(
-                "알 수 없는 종류 '{other}' (가능한 값: task, discuss, write, question, fyi)"
+                "알 수 없는 종류 '{other}' (가능한 값: task, discuss, write, question, fyi, chat)"
             )),
         }
     }

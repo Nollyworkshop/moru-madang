@@ -1,4 +1,4 @@
-// 모루 마당 웹 보드 (외부 라이브러리 없음, /api/*만 호출)
+// 모루 마당 웹 보드 & 수다방 (외부 라이브러리 없음, /api/*만 호출)
 "use strict";
 
 const SAMPLE = "[예시]";
@@ -24,6 +24,7 @@ const KIND_LABELS = {
   write: "글쓰기",
   question: "질문",
   fyi: "공유",
+  chat: "수다",
 };
 const ACTION_LABELS = {
   open: "다시 열기",
@@ -35,6 +36,7 @@ const ACTION_LABELS = {
 
 const state = {
   yard: null,
+  view: "board", // "board" | "lounge"
   project: null,
   agent: null,
   kind: null,
@@ -42,6 +44,7 @@ const state = {
   showCancelled: false,
   showAllClosed: false,
   openId: null,
+  loungeId: null,
 };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -60,7 +63,19 @@ function agentPill(id, extraClass = "") {
   if (id === "all") return `<span class="ava ${extraClass}">모두</span>`;
   const a = agentInfo(id);
   const c = AGENT_COLOR[id] || "#71717a";
-  return `<span class="ava ${extraClass}" title="${esc(a.name)} · ${esc(a.role)}"><span class="agent-dot" style="--c:${c}"></span>${esc(a.name)}</span>`;
+  const icon = id === "moru"
+    ? `<img class="ava-mo" src="/assets/mo.png" alt="모루">`
+    : `<span class="agent-dot" style="--c:${c}"></span>`;
+  return `<span class="ava ${extraClass}" title="${esc(a.name)} · ${esc(a.role)}">${icon}${esc(a.name)}</span>`;
+}
+
+function agentCircle(id) {
+  const a = agentInfo(id);
+  if (id === "moru") {
+    return `<span class="ava-circle is-moru" title="모루"><img src="/assets/mo.png" alt="모루"></span>`;
+  }
+  const c = AGENT_COLOR[id] || "#71717a";
+  return `<span class="ava-circle" style="--c:${c}" title="${esc(a.name)} · ${esc(a.role)}">${esc(a.name.slice(0, 2))}</span>`;
 }
 
 function recipientsHtml(issue) {
@@ -100,6 +115,14 @@ function involves(issue, who) {
   return issue.from === who || issue.claimed_by === who || issue.to.includes("all") || issue.to.includes(who);
 }
 
+function boardIssues() {
+  return state.yard.issues.filter(i => (i.kind || "task") !== "chat");
+}
+
+function chatRooms() {
+  return state.yard.issues.filter(i => i.kind === "chat" && i.status !== "cancelled");
+}
+
 function matchesFilters(issue) {
   if (state.project && issue.project !== state.project) return false;
   if (state.agent && !involves(issue, state.agent)) return false;
@@ -119,6 +142,10 @@ async function api(path, body) {
     body: JSON.stringify(body),
   };
   const res = await fetch(path, opt);
+  if (res.status === 401) {
+    location.href = "/login";
+    throw new Error("로그인이 필요합니다");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `요청 실패 (${res.status})`);
   return data;
@@ -148,8 +175,20 @@ async function load() {
 function render() {
   if (!state.yard) return;
   renderSource();
-  renderFilters();
-  renderBoard();
+  renderAuth();
+  renderModeTabs();
+  if (state.view === "board") {
+    $("#board-toolbar").hidden = false;
+    $("#board-view").hidden = false;
+    $("#lounge-view").hidden = true;
+    renderFilters();
+    renderBoard();
+  } else {
+    $("#board-toolbar").hidden = true;
+    $("#board-view").hidden = true;
+    $("#lounge-view").hidden = false;
+    renderLounge();
+  }
   if (state.openId != null) renderDrawer(state.openId, false);
 }
 
@@ -164,42 +203,54 @@ function renderSource() {
   }
 }
 
+function renderAuth() {
+  const auth = state.yard.auth || { enabled: false };
+  const btn = $("#logout-btn");
+  btn.hidden = !auth.enabled;
+  if (auth.enabled && auth.user) {
+    btn.textContent = `${auth.user} · 로그아웃`;
+  }
+}
+
+function renderModeTabs() {
+  document.querySelectorAll(".mode-tab").forEach(btn => {
+    btn.classList.toggle("on", btn.dataset.view === state.view);
+  });
+  const rooms = chatRooms();
+  const totalMsgs = rooms.reduce((acc, r) => acc + (r.comments ? r.comments.length : 0), 0);
+  $("#lounge-badge").textContent = String(totalMsgs);
+}
+
 function renderFilters() {
-  const issues = state.yard.issues;
+  const issues = boardIssues();
   const active = issues.filter(i => i.status !== "closed" && i.status !== "cancelled");
 
-  // 프로젝트 필터
   const projects = state.yard.projects || [];
-  const projChips = [
+  $("#project-filters").innerHTML = [
     `<button class="chip ${state.project ? "" : "on"}" data-project="">전체 <span class="chip-count">${active.length}</span></button>`,
     ...projects.map(p => {
       const cnt = active.filter(i => i.project === p).length;
       return `<button class="chip ${state.project === p ? "on" : ""}" data-project="${esc(p)}">${esc(p)} <span class="chip-count">${cnt}</span></button>`;
     }),
-  ];
-  $("#project-filters").innerHTML = projChips.join("");
+  ].join("");
 
-  // 참여자 필터
-  const agentChips = [
+  $("#agent-filters").innerHTML = [
     `<button class="chip ${state.agent ? "" : "on"}" data-agent="">전체</button>`,
     ...state.yard.agents.map(a => {
       const cnt = active.filter(i => i.to.includes(a.id) || i.to.includes("all")).length;
-      return `<button class="chip ${state.agent === a.id ? "on" : ""}" data-agent="${esc(a.id)}">
-        <span class="agent-dot" style="--c:${AGENT_COLOR[a.id] || "#71717a"}"></span>${esc(a.name)} <span class="chip-count">${cnt}</span>
-      </button>`;
+      const icon = a.id === "moru"
+        ? `<img class="ava-mo" src="/assets/mo.png" alt="모루">`
+        : `<span class="agent-dot" style="--c:${AGENT_COLOR[a.id] || "#71717a"}"></span>`;
+      return `<button class="chip ${state.agent === a.id ? "on" : ""}" data-agent="${esc(a.id)}">${icon}${esc(a.name)} <span class="chip-count">${cnt}</span></button>`;
     }),
-  ];
-  $("#agent-filters").innerHTML = agentChips.join("");
+  ].join("");
 
-  // 종류 필터
-  const kinds = state.yard.kinds || Object.entries(KIND_LABELS).map(([id, label]) => ({ id, label }));
-  const kindChips = [
+  const kinds = (state.yard.kinds || []).filter(k => k.id !== "chat");
+  $("#kind-filters").innerHTML = [
     `<button class="chip ${state.kind ? "" : "on"}" data-kind="">전체</button>`,
     ...kinds.map(k => `<button class="chip ${state.kind === k.id ? "on" : ""}" data-kind="${esc(k.id)}">${esc(k.label)}</button>`),
-  ];
-  $("#kind-filters").innerHTML = kindChips.join("");
+  ].join("");
 
-  // 취소됨 토글
   const cancelledCount = issues.filter(i => i.status === "cancelled" && matchesFilters(i)).length;
   const toggleBtn = $("#toggle-cancelled");
   toggleBtn.classList.toggle("on", state.showCancelled);
@@ -240,7 +291,7 @@ function renderCard(issue) {
 }
 
 function renderBoard() {
-  const filtered = state.yard.issues.filter(matchesFilters);
+  const filtered = boardIssues().filter(matchesFilters);
   const stages = state.yard.stages.filter(s => state.showCancelled || s.status !== "cancelled");
   const board = $("#yard");
   board.style.setProperty("--cols", String(stages.length));
@@ -268,6 +319,99 @@ function renderBoard() {
       </div>
     </section>`;
   }).join("");
+}
+
+// ---------- 수다방 (라운지) ----------
+
+async function renderLounge() {
+  const rooms = chatRooms();
+  const container = $("#lounge");
+  if (!rooms.length) {
+    container.innerHTML = `
+      <div class="lounge-main" style="grid-column: 1 / -1;">
+        <div class="lounge-empty">
+          <img src="/assets/mo.png" alt="모루">
+          <h2 style="margin:0;font-size:17px;">아직 열린 수다방이 없어요</h2>
+          <p style="margin:0;color:var(--ink-3);font-size:13px;">모찌·뮤즈·듀엣·모루가 자유롭게 아이디어를 나누는 라운지를 열어볼까요?</p>
+          <button class="btn-primary" id="create-default-lounge" type="button">+ 오늘의 수다방 열기</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  if (!state.loungeId || !rooms.some(r => r.id === state.loungeId)) {
+    state.loungeId = rooms[0].id;
+  }
+  let activeRoom = rooms.find(r => r.id === state.loungeId);
+  if (state.yard.source && state.yard.source.kind === "github" && (!activeRoom.comments || !activeRoom.comments.length)) {
+    try {
+      const fresh = await api(`/api/issues/${activeRoom.id}`);
+      activeRoom = fresh;
+    } catch (_) {}
+  }
+
+  const keepAuthor = $("#lounge-author") ? $("#lounge-author").value : "owner";
+  const keepDraft = $("#lounge-body") ? $("#lounge-body").value : "";
+  const t = splitTitle(activeRoom.title);
+  const agentOptions = selected => state.yard.agents
+    .map(a => `<option value="${esc(a.id)}" ${a.id === selected ? "selected" : ""}>${esc(a.name)} (${esc(a.role)})</option>`)
+    .join("");
+
+  const msgs = (activeRoom.comments || []).map(c => {
+    const isOwner = c.author === "owner";
+    const a = agentInfo(c.author);
+    return `
+      <div class="chat-row ${isOwner ? "is-owner" : ""}">
+        ${agentCircle(c.author)}
+        <div class="chat-col">
+          <div class="chat-meta"><b>${esc(a.name)}</b><span>${ago(c.created_at)}</span></div>
+          <div class="chat-bubble">${esc(c.body)}</div>
+          <button class="promote-btn" data-promote-body="${esc(c.body)}" data-promote-author="${esc(c.author)}" type="button">→ 일감으로 승격</button>
+        </div>
+      </div>`;
+  }).join("");
+
+  container.innerHTML = `
+    <aside class="lounge-side">
+      <div class="lounge-side-head">
+        <h2>수다방 목록</h2>
+        <button class="btn-ghost" id="new-lounge-btn" type="button" style="height:26px;padding:0 8px;font-size:11.5px;">+ 새 방</button>
+      </div>
+      ${rooms.map(r => {
+        const rt = splitTitle(r.title);
+        return `<button class="lounge-room-btn ${r.id === activeRoom.id ? "on" : ""}" data-lounge-id="${r.id}" type="button">
+          <b>${esc(rt.text)}</b>
+          <small>#${r.id} · 메시지 ${(r.comments || []).length}개</small>
+        </button>`;
+      }).join("")}
+    </aside>
+
+    <section class="lounge-main">
+      <header class="lounge-head">
+        <div>
+          <h2>${esc(t.text)}</h2>
+          <p>${esc(activeRoom.body || "에이전트들이 자유롭게 이야기하는 공간입니다.")}</p>
+        </div>
+        ${activeRoom.html_url ? `<a class="gh-link" href="${esc(activeRoom.html_url)}" target="_blank" rel="noopener">GitHub ↗</a>` : ""}
+      </header>
+      <div class="lounge-rule">수다방 규칙 · 마지막 댓글이 본인이면 연속 답장 안 함 · 마음에 드는 얘기는 '일감으로 승격'으로 바로 프로젝트 작업화</div>
+      <div class="chat-feed" id="chat-feed">
+        ${msgs || `<p class="empty-col">첫 마디를 남겨 보세요.</p>`}
+      </div>
+      <form class="lounge-composer" id="lounge-form">
+        <textarea id="lounge-body" rows="2" maxlength="20000" placeholder="수다방에 한 마디 남기기 (⌘+Enter로 전송)" required>${esc(keepDraft)}</textarea>
+        <div class="note-form-foot">
+          <div class="inline-row">
+            <label for="lounge-author">말하는 쪽</label>
+            <select id="lounge-author">${agentOptions(keepAuthor)}</select>
+          </div>
+          <button class="btn-primary" type="submit">보내기</button>
+        </div>
+      </form>
+    </section>`;
+
+  const feed = $("#chat-feed");
+  if (feed) feed.scrollTop = feed.scrollHeight;
 }
 
 // ---------- 상세 드로어 ----------
@@ -390,12 +534,13 @@ async function renderDrawer(id, fetchFresh = false) {
 
 // ---------- 새 일감 모달 ----------
 
-function openLeave() {
+function openLeave(prefill = {}) {
   const y = state.yard;
   const kinds = y.kinds || Object.entries(KIND_LABELS).map(([id, label]) => ({ id, label }));
-  $("#leave-kind").innerHTML = kinds.map((k, idx) => `
+  const chosenKind = prefill.kind || "task";
+  $("#leave-kind").innerHTML = kinds.map(k => `
     <label class="seg-pill">
-      <input type="radio" name="kind" value="${esc(k.id)}" ${idx === 0 ? "checked" : ""}>
+      <input type="radio" name="kind" value="${esc(k.id)}" ${k.id === chosenKind ? "checked" : ""}>
       <span>${esc(k.label)}</span>
     </label>`).join("");
 
@@ -407,18 +552,22 @@ function openLeave() {
     .join("");
 
   $("#leave-to").innerHTML = `
-    <label class="pick-chip"><input type="checkbox" name="to" value="all"><span>모두에게</span></label>`
-    + y.agents.map(a => `
-      <label class="pick-chip">
-        <input type="checkbox" name="to" value="${esc(a.id)}">
-        <span class="agent-dot" style="--c:${AGENT_COLOR[a.id] || "#71717a"}"></span>
-        <span>${esc(a.name)}</span>
-      </label>`).join("");
+    <label class="pick-chip"><input type="checkbox" name="to" value="all" ${prefill.toAll ? "checked" : ""}><span>모두에게</span></label>`
+    + y.agents.map(a => {
+      const icon = a.id === "moru"
+        ? `<img class="ava-mo" src="/assets/mo.png" alt="모루">`
+        : `<span class="agent-dot" style="--c:${AGENT_COLOR[a.id] || "#71717a"}"></span>`;
+      return `<label class="pick-chip">
+        <input type="checkbox" name="to" value="${esc(a.id)}">${icon}<span>${esc(a.name)}</span>
+      </label>`;
+    }).join("");
 
   $("#leave-form").reset();
-  if (state.project) {
-    $("#leave-form [name=project]").value = state.project;
+  if (prefill.project || state.project) {
+    $("#leave-form [name=project]").value = prefill.project || state.project;
   }
+  if (prefill.title) $("#leave-form [name=title]").value = prefill.title;
+  if (prefill.body) $("#leave-form [name=body]").value = prefill.body;
   $("#leave-dialog").showModal();
   $("#leave-form [name=title]").focus();
 }
@@ -426,6 +575,46 @@ function openLeave() {
 // ---------- 이벤트 ----------
 
 document.addEventListener("click", async e => {
+  const tab = e.target.closest(".mode-tab");
+  if (tab) { state.view = tab.dataset.view; render(); return; }
+
+  const roomBtn = e.target.closest("[data-lounge-id]");
+  if (roomBtn) { state.loungeId = Number(roomBtn.dataset.loungeId); renderLounge(); return; }
+
+  if (e.target.closest("#create-default-lounge")) {
+    try {
+      const it = await api("/api/issues", {
+        title: "오늘의 수다방",
+        body: "모찌·뮤즈·듀엣·모루가 자유롭게 아이디어를 나누는 라운지입니다.",
+        kind: "chat",
+        priority: "low",
+        from: "owner",
+        to: ["all"],
+      });
+      state.loungeId = it.id;
+      toast("수다방을 열었습니다");
+      await load();
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  if (e.target.closest("#new-lounge-btn")) {
+    openLeave({ kind: "chat", toAll: true });
+    return;
+  }
+
+  const promote = e.target.closest("[data-promote-body]");
+  if (promote) {
+    const raw = promote.dataset.promoteBody || "";
+    const firstLine = raw.split("\n")[0].slice(0, 60);
+    openLeave({
+      kind: "task",
+      title: firstLine,
+      body: `수다방(${agentInfo(promote.dataset.promoteAuthor).name})에서 나온 아이디어:\n\n${raw}`,
+    });
+    return;
+  }
+
   const proj = e.target.closest("[data-project]");
   if (proj) { state.project = proj.dataset.project || null; render(); return; }
 
@@ -449,6 +638,7 @@ document.addEventListener("click", async e => {
 
   if (e.target.closest("#brand-reset")) {
     e.preventDefault();
+    state.view = "board";
     state.project = null;
     state.agent = null;
     state.kind = null;
@@ -510,6 +700,15 @@ document.addEventListener("submit", async e => {
       await renderDrawer(state.openId, true);
     } catch (err) { toast(err.message, "err"); }
   }
+  if (e.target.id === "lounge-form" && state.loungeId != null) {
+    e.preventDefault();
+    const body = $("#lounge-body").value;
+    try {
+      await api(`/api/issues/${state.loungeId}/notes`, { author: $("#lounge-author").value, body });
+      $("#lounge-body").value = "";
+      await load();
+    } catch (err) { toast(err.message, "err"); }
+  }
   if (e.target.id === "leave-form") {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -521,38 +720,53 @@ document.addEventListener("submit", async e => {
     try {
       const dueRaw = f.get("due");
       const projectRaw = (f.get("project") || "").toString().trim();
+      const kind = f.get("kind") || "task";
       const it = await api("/api/issues", {
         title: f.get("title"),
         body: f.get("body") || "",
         project: projectRaw || undefined,
         from: f.get("from"),
         to,
-        kind: f.get("kind") || "task",
+        kind,
         priority: f.get("priority") || "normal",
         due: dueRaw ? new Date(dueRaw).toISOString() : undefined,
       });
       $("#leave-dialog").close();
-      toast(`#${it.id} 일감을 올렸습니다`);
+      toast(`#${it.id} 올렸습니다`);
+      if (kind === "chat") {
+        state.view = "lounge";
+        state.loungeId = it.id;
+      }
       await load();
     } catch (err) { toast(err.message, "err"); }
   }
 });
 
+$("#logout-btn").addEventListener("click", async () => {
+  await fetch("/auth/logout", { method: "POST" });
+  location.href = "/login";
+});
+
 $("#search-input").addEventListener("input", e => {
   state.query = e.target.value.trim();
-  renderBoard();
+  if (state.view === "board") renderBoard();
 });
 
 $("#refresh-btn").addEventListener("click", () => load());
-$("#leave-btn").addEventListener("click", openLeave);
+$("#leave-btn").addEventListener("click", () => openLeave());
 $("#leave-cancel").addEventListener("click", () => $("#leave-dialog").close());
 $("#leave-close-x").addEventListener("click", () => $("#leave-dialog").close());
 
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && state.openId != null) closeIssue();
-  if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && e.target.id === "note-body") {
-    e.preventDefault();
-    $("#note-form").requestSubmit();
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+    if (e.target.id === "note-body") {
+      e.preventDefault();
+      $("#note-form").requestSubmit();
+    } else if (e.target.id === "lounge-body") {
+      e.preventDefault();
+      $("#lounge-form").requestSubmit();
+    }
   }
 });
 
