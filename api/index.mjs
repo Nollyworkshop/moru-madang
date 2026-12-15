@@ -469,7 +469,8 @@ function serveAsset(res, fileName, contentType) {
 
 export default async function handler(req, res) {
   const url = new URL(req.url || "/", `http://${req.headers?.host || "localhost"}`);
-  const pathname = url.pathname;
+  const rewritten = url.searchParams.get("__path");
+  const pathname = rewritten ? (rewritten.startsWith("/") ? rewritten : `/${rewritten}`) : url.pathname;
   const method = (req.method || "GET").toUpperCase();
   const auth = getAuthConfig();
 
