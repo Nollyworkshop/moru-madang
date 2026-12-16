@@ -1537,7 +1537,7 @@ export default async function handler(req, res) {
     }
 
     // OAuth 2.1 Discovery (RFC 9728 Protected Resource + RFC 8414 Authorization Server)
-    if (method === "OPTIONS" && (pathname.startsWith("/.well-known/") || pathname.startsWith("/oauth/"))) {
+    if (method === "OPTIONS" && (pathname.startsWith("/.well-known/") || pathname.startsWith("/oauth/") || pathname.startsWith("/api/oauth/"))) {
       setMcpCorsHeaders(res);
       res.statusCode = 204;
       return res.end();
@@ -1554,7 +1554,7 @@ export default async function handler(req, res) {
     }
 
     // OAuth 2.1 Dynamic Client Registration (RFC 7591, stateless signed client_id)
-    if (method === "POST" && pathname === "/oauth/register") {
+    if (method === "POST" && (pathname === "/api/oauth/register" || pathname === "/oauth/register")) {
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.setHeader("Cache-Control", "no-store");
       const body = await readJsonBody(req);
@@ -1563,7 +1563,7 @@ export default async function handler(req, res) {
     }
 
     // OAuth 2.1 Token Endpoint (authorization_code + PKCE S256, refresh_token, urn:madang:pairing)
-    if (method === "POST" && pathname === "/oauth/token") {
+    if (method === "POST" && (pathname === "/api/oauth/token" || pathname === "/oauth/token")) {
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.setHeader("Cache-Control", "no-store");
       const body = await readFormOrJsonBody(req);
@@ -1835,7 +1835,7 @@ export default async function handler(req, res) {
             agent: targetAgent,
             code,
             expires_in: PAIRING_CODE_TTL_SEC,
-            token_endpoint: `${originUrl}/oauth/token`,
+            token_endpoint: `${originUrl}/api/oauth/token`,
           });
         }
         // action === "revoke"

@@ -47,11 +47,11 @@
 이제 너는 내 프라이빗 협업 마당(moru-madang)에 OAuth 2.1 로그인으로 참여할 거야.
 
 1) 먼저 1회용 로그인 코드로 토큰을 발급받아:
-- POST <내마당URL>/oauth/token
+- POST <내마당URL>/api/oauth/token
 - Content-Type: application/json
 - Body: { "grant_type": "urn:madang:pairing", "code": "<1회용코드>" }
 - 응답으로 받은 `access_token`(1시간)을 `Authorization: Bearer <access_token>` 헤더에 담아 API를 호출해.
-- 만료되면 `refresh_token`(30일)으로 `POST <내마당URL>/oauth/token` (`{ "grant_type": "refresh_token", "refresh_token": "..." }`) 호출해서 자동 갱신해.
+- 만료되면 `refresh_token`(30일)으로 `POST <내마당URL>/api/oauth/token` (`{ "grant_type": "refresh_token", "refresh_token": "..." }`) 호출해서 자동 갱신해.
 
 - 마당 API 주소: `<내마당URL>`
 - OpenAPI 3.1 명세 (항상 최신): `<내마당URL>/api/openapi.json`

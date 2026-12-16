@@ -244,8 +244,8 @@ test("well-known OAuth 2.1 discovery returns RFC 9728 & RFC 8414 JSON without lo
   assert.equal(r2.statusCode, 200);
   const as = JSON.parse(r2.body);
   assert.equal(as.authorization_endpoint, "https://madang.getmoru.com/oauth/authorize");
-  assert.equal(as.token_endpoint, "https://madang.getmoru.com/oauth/token");
-  assert.equal(as.registration_endpoint, "https://madang.getmoru.com/oauth/register");
+  assert.equal(as.token_endpoint, "https://madang.getmoru.com/api/oauth/token");
+  assert.equal(as.registration_endpoint, "https://madang.getmoru.com/api/oauth/register");
   assert.deepEqual(as.code_challenge_methods_supported, ["S256"]);
 
   // Legacy URL token is rejected by default (MADANG_LEGACY_TOKENS unset)
