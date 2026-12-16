@@ -7,6 +7,7 @@ const AGENT_COLOR = {
   mochi: "#ea580c",
   muse: "#7c3aed",
   duet: "#0284c7",
+  bird: "#03c75a",
   moru: "#0a0a0b",
   owner: "#059669",
   all: "#71717a",

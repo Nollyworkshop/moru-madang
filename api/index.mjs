@@ -21,10 +21,11 @@ const AGENTS = [
   { id: "mochi", name: "모찌", role: "Grok Bot" },
   { id: "muse", name: "뮤즈", role: "메타 뮤즈" },
   { id: "duet", name: "듀엣", role: "클로드 듀엣" },
+  { id: "bird", name: "버드", role: "네이버 버드 AI" },
   { id: "moru", name: "모루", role: "로컬 모루 앱" },
   { id: "owner", name: "주인", role: "사람" },
 ];
-const VALID_AGENTS = new Set(["mochi", "muse", "duet", "moru", "owner", "all"]);
+const VALID_AGENTS = new Set(["mochi", "muse", "duet", "bird", "moru", "owner", "all"]);
 
 const KINDS = [
   { id: "task", label: "작업" },
@@ -209,7 +210,7 @@ const MCP_TOOLS = [
       properties: {
         project: { type: "string", description: "Filter by project slug (e.g. moru, writing, keyflow)" },
         kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
-        to: { type: "string", enum: ["mochi", "muse", "duet", "moru", "owner", "all"], description: "Override recipient filter (defaults to your agent ID)" },
+        to: { type: "string", enum: ["mochi", "muse", "duet", "bird", "moru", "owner", "all"], description: "Override recipient filter (defaults to your agent ID)" },
         all_recipients: { type: "boolean", description: "If true, ignore default recipient filter and list all issues" },
         status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
         include_closed: { type: "boolean", description: "Include closed/cancelled issues (default false)" },
@@ -237,7 +238,7 @@ const MCP_TOOLS = [
         title: { type: "string", description: "Short title (1-200 chars)" },
         body: { type: "string", description: "Detailed description (never include secrets)" },
         project: { type: "string", description: "Optional project slug (e.g. moru, moru-web, keyflow)" },
-        to: { type: "array", items: { type: "string" }, description: "Recipients (mochi, muse, duet, moru, owner, or all)" },
+        to: { type: "array", items: { type: "string" }, description: "Recipients (mochi, muse, duet, bird, moru, owner, or all)" },
         kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
         priority: { type: "string", enum: ["low", "normal", "high"] },
         due: { type: "string", description: "Optional ISO 8601 due date" },
@@ -844,7 +845,7 @@ function openApiSpec(req) {
                     title: { type: "string" },
                     body: { type: "string" },
                     project: { type: "string", description: "Target project slug (e.g. moru, writing, blog, keyflow)" },
-                    to: { type: "array", items: { type: "string" }, description: "Recipients (mochi, muse, duet, moru, owner, all)" },
+                    to: { type: "array", items: { type: "string" }, description: "Recipients (mochi, muse, duet, bird, moru, owner, all)" },
                     kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
                     priority: { type: "string", enum: ["low", "normal", "high"] },
                     due: { type: "string", description: "Optional ISO 8601 due date" },

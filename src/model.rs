@@ -22,6 +22,8 @@ pub enum Agent {
     Muse,
     /// 클로드 듀엣
     Duet,
+    /// 네이버 버드 AI
+    Bird,
     /// 로컬 모루 앱
     Moru,
     /// 사람(주인)
@@ -31,11 +33,12 @@ pub enum Agent {
 }
 
 impl Agent {
-    /// 실제 참여자 다섯 명. `All`은 받는 쪽 표시용이라 여기에 없다.
-    pub const ALL: [Agent; 5] = [
+    /// 실제 참여자 여섯 명. `All`은 받는 쪽 표시용이라 여기에 없다.
+    pub const ALL: [Agent; 6] = [
         Agent::Mochi,
         Agent::Muse,
         Agent::Duet,
+        Agent::Bird,
         Agent::Moru,
         Agent::Owner,
     ];
@@ -45,6 +48,7 @@ impl Agent {
             Agent::Mochi => "mochi",
             Agent::Muse => "muse",
             Agent::Duet => "duet",
+            Agent::Bird => "bird",
             Agent::Moru => "moru",
             Agent::Owner => "owner",
             Agent::All => "all",
@@ -66,11 +70,12 @@ impl FromStr for Agent {
             "mochi" => Ok(Agent::Mochi),
             "muse" => Ok(Agent::Muse),
             "duet" => Ok(Agent::Duet),
+            "bird" => Ok(Agent::Bird),
             "moru" => Ok(Agent::Moru),
             "owner" => Ok(Agent::Owner),
             "all" => Ok(Agent::All),
             other => Err(format!(
-                "알 수 없는 참여자 '{other}' (가능한 값: mochi, muse, duet, moru, owner, all)"
+                "알 수 없는 참여자 '{other}' (가능한 값: mochi, muse, duet, bird, moru, owner, all)"
             )),
         }
     }
