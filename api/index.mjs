@@ -389,7 +389,7 @@ export function toCompactSummary(issue) {
 async function runMcpTool(cfg, callerAgent, name, args = {}) {
   const actor = callerAgent || "owner";
   if (name === "madang_list") {
-    const raw = await ghFetch(cfg, "/issues?state=all&per_page=100&sort=updated&direction=desc");
+    const raw = await fetchYardIssuesCached(cfg);
     let issues = raw.filter(g => !g.pull_request).map(g => ghToIssue(g, []));
     if (!args.status && !args.include_closed) {
       issues = issues.filter(i => i.status !== "closed" && i.status !== "cancelled");
@@ -599,12 +599,49 @@ async function readRawBodyBuffer(req, maxBytes) {
   return Buffer.concat(chunks);
 }
 
-async function fetchProfilesFromGitHub(cfg) {
+const PROFILES_CACHE_TTL_MS = 60_000;
+let profilesCache = { repo: null, fetchedAt: 0, value: null };
+let yardIssuesCache = { repo: null, etag: null, data: null };
+
+export function clearYardCaches() {
+  profilesCache = { repo: null, fetchedAt: 0, value: null };
+  yardIssuesCache = { repo: null, etag: null, data: null };
+}
+
+async function fetchYardIssuesCached(cfg) {
+  const apiPath = "/issues?state=all&per_page=100&sort=updated&direction=desc";
+  const headers = {
+    Authorization: `Bearer ${cfg.token}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "moru-madang-vercel",
+  };
+  if (yardIssuesCache.repo === cfg.repo && yardIssuesCache.etag && yardIssuesCache.data) {
+    headers["If-None-Match"] = yardIssuesCache.etag;
+  }
+  const res = await fetch(`https://api.github.com/repos/${cfg.repo}${apiPath}`, { headers });
+  if (res.status === 304 && yardIssuesCache.repo === cfg.repo && yardIssuesCache.data) {
+    return yardIssuesCache.data;
+  }
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    throw Object.assign(new Error(`GitHub API ${res.status}: ${txt.slice(0, 200)}`), { statusCode: res.status });
+  }
+  const data = await res.json();
+  yardIssuesCache = { repo: cfg.repo, etag: res.headers?.get?.("etag") || null, data };
+  return data;
+}
+
+async function fetchProfilesFromGitHub(cfg, { bypassCache = false } = {}) {
+  const now = Date.now();
+  if (!bypassCache && profilesCache.repo === cfg.repo && profilesCache.value && (now - profilesCache.fetchedAt) < PROFILES_CACHE_TTL_MS) {
+    return profilesCache.value;
+  }
   try {
     const gh = await ghFetch(cfg, `/contents/${PROFILES_REPO_PATH}`);
     const decoded = Buffer.from(String(gh.content || "").replace(/\s+/g, ""), "base64").toString("utf8");
     const data = JSON.parse(decoded);
-    return {
+    const value = {
       sha: gh.sha || null,
       profiles: {
         brandName: typeof data.brandName === "string" ? data.brandName : "",
@@ -612,11 +649,14 @@ async function fetchProfilesFromGitHub(cfg) {
         agents: data.agents && typeof data.agents === "object" ? data.agents : {},
       },
     };
+    profilesCache = { repo: cfg.repo, fetchedAt: now, value };
+    return value;
   } catch (err) {
+    const fallback = { sha: null, profiles: { brandName: "", brandAvatar: "mo", agents: {} } };
     if (err.statusCode === 404) {
-      return { sha: null, profiles: { brandName: "", brandAvatar: "mo", agents: {} } };
+      profilesCache = { repo: cfg.repo, fetchedAt: now, value: fallback };
     }
-    return { sha: null, profiles: { brandName: "", brandAvatar: "mo", agents: {} } };
+    return fallback;
   }
 }
 
@@ -636,7 +676,7 @@ function sanitizeAgentProfilePatch(patch) {
 }
 
 async function updateProfilesInGitHub(cfg, actor, body, selfOnly) {
-  const { sha, profiles } = await fetchProfilesFromGitHub(cfg);
+  const { sha, profiles } = await fetchProfilesFromGitHub(cfg, { bypassCache: true });
   if (selfOnly) {
     const clean = sanitizeAgentProfilePatch(body || {});
     profiles.agents[actor] = { ...(profiles.agents[actor] || {}), ...clean };
@@ -658,10 +698,15 @@ async function updateProfilesInGitHub(cfg, actor, body, selfOnly) {
     content: Buffer.from(JSON.stringify(profiles, null, 2) + "\n", "utf8").toString("base64"),
     ...(sha ? { sha } : {}),
   };
-  await ghFetch(cfg, `/contents/${PROFILES_REPO_PATH}`, {
+  const saved = await ghFetch(cfg, `/contents/${PROFILES_REPO_PATH}`, {
     method: "PUT",
     body: JSON.stringify(payload),
   });
+  profilesCache = {
+    repo: cfg.repo,
+    fetchedAt: Date.now(),
+    value: { sha: saved?.content?.sha || sha, profiles },
+  };
   return { ok: true, profiles };
 }
 
@@ -1882,7 +1927,7 @@ export default async function handler(req, res) {
 
       if (method === "GET" && pathname === "/api/yard") {
         const [raw, prof] = await Promise.all([
-          ghFetch(cfg, "/issues?state=all&per_page=100&sort=updated&direction=desc"),
+          fetchYardIssuesCached(cfg),
           fetchProfilesFromGitHub(cfg),
         ]);
         const issues = raw.filter(g => !g.pull_request).map(g => ghToIssue(g, []));

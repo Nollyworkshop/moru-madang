@@ -1430,10 +1430,28 @@ function fromHash() {
 }
 window.addEventListener("hashchange", fromHash);
 
+let lastLoadedAt = Date.now();
+const _origLoad = load;
+load = async function loadTracked() {
+  lastLoadedAt = Date.now();
+  return _origLoad();
+};
+
 setInterval(() => {
-  if (!document.hidden && !$("#leave-dialog").open && (!document.activeElement || !document.activeElement.matches("textarea, input"))) {
+  if (
+    !document.hidden &&
+    !$("#leave-dialog").open &&
+    !$("#settings-dialog").open &&
+    (!document.activeElement || !document.activeElement.matches("textarea, input"))
+  ) {
     load();
   }
-}, 25000);
+}, 60000);
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && Date.now() - lastLoadedAt > 10000) {
+    load();
+  }
+});
 
 load().then(fromHash);
