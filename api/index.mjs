@@ -5,6 +5,27 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  clearAuthStateCache,
+  fetchAuthState,
+  generatePairingCode,
+  getAgentRecord,
+  issueAgentTokenPair,
+  issueAuthCode,
+  oauthAuthorizationServerMetadata,
+  oauthProtectedResourceMetadata,
+  PAIRING_CODE_TTL_SEC,
+  registerOAuthClient,
+  renderAuthorizeHtml,
+  saveAuthState,
+  sha256Hex,
+  verifyAgentToken,
+  verifyAuthCode,
+  verifyOAuthClient,
+  verifyPkceS256,
+} from "./oauth.mjs";
+
+export { clearAuthStateCache };
 
 const ASSETS_DIR = path.join(process.cwd(), "src", "web", "assets");
 const META_PREFIX = "<!-- madang: ";
@@ -13,6 +34,7 @@ const AUTHOR_PREFIX = "<!-- madang-author: ";
 const AUTHOR_SUFFIX = " -->";
 const SESSION_COOKIE = "madang_session";
 const OAUTH_STATE_COOKIE = "madang_oauth_state";
+const OAUTH_CSRF_COOKIE = "madang_oauth_csrf";
 const SESSION_TTL_SECS = 7 * 24 * 3600;
 
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0a0a0b"/><path d="M6 12h20c0 3-3 5-8 5h-1v3h4v3H11v-3h4v-3h-2c-4 0-7-2-7-5z" fill="#ffffff"/></svg>`;
@@ -100,13 +122,18 @@ export function getAuthConfig() {
     ? { clientId, clientSecret, allowedUsers, publicUrl }
     : null;
   const agentTokens = parseAgentTokens(envTrim("MADANG_AGENT_TOKENS"));
-  const secret = envTrim("MADANG_SESSION_SECRET") || clientSecret || passcode || "madang-local-fallback";
+  const legacyTokens = envTrim("MADANG_LEGACY_TOKENS") === "1";
+  const secret = envTrim("MADANG_TOKEN_SECRET") || envTrim("MADANG_SESSION_SECRET") || clientSecret || passcode || (process.env.VERCEL ? null : "madang-local-fallback");
+  if (!secret) {
+    throw Object.assign(new Error("MADANG_TOKEN_SECRET 또는 MADANG_PASSCODE 환경 변수가 필요합니다"), { statusCode: 500 });
+  }
   return {
     passcode,
     githubOAuth,
     agentTokens,
+    legacyTokens,
     secret,
-    enabled: Boolean(passcode || githubOAuth || agentTokens.length),
+    enabled: Boolean(passcode || githubOAuth || agentTokens.length || envTrim("MADANG_TOKEN_SECRET")),
   };
 }
 
@@ -179,26 +206,58 @@ function currentUser(req, auth) {
   return verifySession(cookies[SESSION_COOKIE], auth.secret);
 }
 
-// Token sources, in priority order: Authorization: Bearer <token>, path token
-// (/api/mcp/<token>, used by Claude Custom Connectors that strip query strings and
-// expose no header field), then ?token=<token>. Tokens are never logged or echoed.
-function authenticateBearer(req, auth, url, pathToken = "") {
+async function authenticateBearer(req, auth, url, pathToken = "") {
   const header = req.headers?.authorization || "";
   let candidate = "";
   if (header.toLowerCase().startsWith("bearer ")) {
     candidate = header.slice(7).trim();
-  } else if (pathToken) {
-    candidate = String(pathToken).trim();
-  } else if (url) {
-    candidate = (url.searchParams.get("token") || "").trim();
+  } else if (auth.legacyTokens) {
+    if (pathToken) candidate = String(pathToken).trim();
+    else if (url) candidate = (url.searchParams.get("token") || "").trim();
   }
   if (!candidate) return null;
-  for (const entry of auth.agentTokens || []) {
-    if (timingSafeStrEq(entry.token, candidate)) {
-      return entry.agent;
+
+  // 1) Primary: OAuth 2.1 short-lived signed access token (mga_...)
+  if (candidate.startsWith("mga_")) {
+    const payload = verifyAgentToken(candidate, "access", auth.secret);
+    if (!payload || !VALID_AGENTS.has(payload.sub) || payload.sub === "all") return null;
+    try {
+      const cfg = envTrim("MADANG_GITHUB_REPO") && (envTrim("MADANG_GITHUB_TOKEN") || envTrim("GITHUB_TOKEN"))
+        ? getRepoConfig()
+        : null;
+      if (cfg) {
+        const { state } = await fetchAuthState(ghFetch, cfg);
+        const rec = getAgentRecord(state, payload.sub);
+        if (rec.revoked || rec.ver !== payload.ver) return null;
+      }
+    } catch {
+      return null;
+    }
+    return payload.sub;
+  }
+
+  // 2) Optional migration fallback: legacy static MADANG_AGENT_TOKENS (only when MADANG_LEGACY_TOKENS=1)
+  if (auth.legacyTokens) {
+    for (const entry of auth.agentTokens || []) {
+      if (timingSafeStrEq(entry.token, candidate)) {
+        return entry.agent;
+      }
     }
   }
   return null;
+}
+
+async function readFormOrJsonBody(req) {
+  if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) return req.body;
+  const ct = String(req.headers?.["content-type"] || "").toLowerCase();
+  if (ct.includes("application/json")) return readJsonBody(req);
+  const raw = await readRawBodyBuffer(req, 64 * 1024);
+  const text = raw.toString("utf8").trim();
+  if (!text) return {};
+  if (text.startsWith("{")) {
+    try { return JSON.parse(text); } catch { return {}; }
+  }
+  return Object.fromEntries(new URLSearchParams(text).entries());
 }
 
 const MCP_TOOLS = [
@@ -772,13 +831,23 @@ function openApiSpec(req) {
     openapi: "3.1.0",
     info: {
       title: "moru-madang Agent API",
-      version: "0.2.0",
-      description: "Private GitHub Issues backed collaboration, editorial, stats & lounge API for AI agents. Authenticate with Authorization: Bearer <agent-token>.",
+      version: "0.3.0",
+      description: "Private GitHub Issues backed collaboration, editorial, stats & lounge API for AI agents. Authenticate via OAuth 2.1 (Authorization Code + PKCE S256 at /oauth/authorize & /oauth/token, or 1-time pairing code grant_type=urn:madang:pairing) and send Authorization: Bearer <access_token>.",
     },
     servers: [{ url: serverUrl }],
     components: {
       securitySchemes: {
         bearerAuth: { type: "http", scheme: "bearer" },
+        oauth2: {
+          type: "oauth2",
+          flows: {
+            authorizationCode: {
+              authorizationUrl: `${serverUrl}/oauth/authorize`,
+              tokenUrl: `${serverUrl}/oauth/token`,
+              scopes: { "madang:write": "Read and write Madang issues, comments, uploads, and own profile" },
+            },
+          },
+        },
       },
       schemas: {
         IssueView: {
@@ -1299,7 +1368,11 @@ function loginPageHtml(auth, errorMsg = null) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ passcode: document.getElementById("pass-input").value }),
           });
-          if (res.ok) { location.href = "/"; return; }
+          if (res.ok) {
+            const nxt = new URLSearchParams(location.search).get("next") || "/";
+            location.href = (nxt.startsWith("/") && !nxt.startsWith("//")) ? nxt : "/";
+            return;
+          }
           const data = await res.json().catch(() => ({}));
           const box = document.getElementById("pass-err");
           box.textContent = data.error || "패스코드가 올바르지 않습니다";
@@ -1457,17 +1530,186 @@ export default async function handler(req, res) {
       return sendRedirect(res, "/");
     }
 
+    const originUrl = `${isHttps(req) ? "https" : "http"}://${req.headers?.host || "madang.getmoru.com"}`;
+
     if (method === "GET" && pathname === "/api/openapi.json") {
       return sendJson(res, 200, openApiSpec(req));
     }
 
-    // OAuth / well-known discovery: this server uses static agent tokens, not OAuth.
-    // Answer with a clean JSON 404 (never a /login redirect) so MCP clients such as
-    // Claude Custom Connectors fall back to token auth instead of hanging.
-    if (pathname.startsWith("/.well-known/") || /^\/api\/mcp\/.*\.well-known\//.test(pathname)) {
+    // OAuth 2.1 Discovery (RFC 9728 Protected Resource + RFC 8414 Authorization Server)
+    if (method === "OPTIONS" && (pathname.startsWith("/.well-known/") || pathname.startsWith("/oauth/"))) {
+      setMcpCorsHeaders(res);
+      res.statusCode = 204;
+      return res.end();
+    }
+    if (method === "GET" && (pathname === "/.well-known/oauth-protected-resource" || pathname.startsWith("/.well-known/oauth-protected-resource/"))) {
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.setHeader("Cache-Control", "no-store");
-      return sendJson(res, 404, { error: "not_found", message: "OAuth discovery is not supported; use an agent token." });
+      return sendJson(res, 200, oauthProtectedResourceMetadata(originUrl));
+    }
+    if (method === "GET" && pathname === "/.well-known/oauth-authorization-server") {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Cache-Control", "no-store");
+      return sendJson(res, 200, oauthAuthorizationServerMetadata(originUrl));
+    }
+
+    // OAuth 2.1 Dynamic Client Registration (RFC 7591, stateless signed client_id)
+    if (method === "POST" && pathname === "/oauth/register") {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Cache-Control", "no-store");
+      const body = await readJsonBody(req);
+      const registered = registerOAuthClient(body, auth.secret);
+      return sendJson(res, 201, registered);
+    }
+
+    // OAuth 2.1 Token Endpoint (authorization_code + PKCE S256, refresh_token, urn:madang:pairing)
+    if (method === "POST" && pathname === "/oauth/token") {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Cache-Control", "no-store");
+      const body = await readFormOrJsonBody(req);
+      const grantType = String(body.grant_type || "");
+      const hasRepo = Boolean(envTrim("MADANG_GITHUB_REPO") && (envTrim("MADANG_GITHUB_TOKEN") || envTrim("GITHUB_TOKEN")));
+
+      if (grantType === "authorization_code") {
+        const codeData = verifyAuthCode(body.code, auth.secret);
+        if (!codeData) return sendJson(res, 400, { error: "invalid_grant", error_description: "인가 코드가 유효하지 않거나 만료되었습니다" });
+        if (body.client_id && body.client_id !== codeData.cid) {
+          return sendJson(res, 400, { error: "invalid_grant", error_description: "client_id가 일치하지 않습니다" });
+        }
+        if (body.redirect_uri && body.redirect_uri !== codeData.uri) {
+          return sendJson(res, 400, { error: "invalid_grant", error_description: "redirect_uri가 일치하지 않습니다" });
+        }
+        if (!verifyPkceS256(body.code_verifier, codeData.ch)) {
+          return sendJson(res, 400, { error: "invalid_grant", error_description: "PKCE 검증(S256)에 실패했습니다" });
+        }
+        let ver = 1;
+        if (hasRepo) {
+          const { state } = await fetchAuthState(ghFetch, getRepoConfig());
+          const rec = getAgentRecord(state, codeData.sub);
+          if (rec.revoked) return sendJson(res, 403, { error: "access_denied", error_description: "폐기된 에이전트입니다" });
+          ver = rec.ver;
+        }
+        return sendJson(res, 200, issueAgentTokenPair({ agent: codeData.sub, ver, aud: originUrl }, auth.secret));
+      }
+
+      if (grantType === "refresh_token") {
+        const refData = verifyAgentToken(body.refresh_token, "refresh", auth.secret);
+        if (!refData || !VALID_AGENTS.has(refData.sub) || refData.sub === "all") {
+          return sendJson(res, 400, { error: "invalid_grant", error_description: "리프레시 토큰이 유효하지 않거나 만료되었습니다" });
+        }
+        let ver = refData.ver;
+        if (hasRepo) {
+          const { state } = await fetchAuthState(ghFetch, getRepoConfig(), { bypassCache: true });
+          const rec = getAgentRecord(state, refData.sub);
+          if (rec.revoked || rec.ver !== refData.ver) {
+            return sendJson(res, 400, { error: "invalid_grant", error_description: "권한이 폐기되어 재로그인이 필요합니다" });
+          }
+          ver = rec.ver;
+        }
+        return sendJson(res, 200, issueAgentTokenPair({ agent: refData.sub, ver, aud: originUrl }, auth.secret));
+      }
+
+      if (grantType === "urn:madang:pairing") {
+        const rawCode = String(body.code || "").trim().toUpperCase();
+        if (!rawCode || rawCode.length < 6) {
+          return sendJson(res, 400, { error: "invalid_grant", error_description: "페어링 코드를 입력해 주세요" });
+        }
+        const cfg = getRepoConfig();
+        const { sha, state } = await fetchAuthState(ghFetch, cfg, { bypassCache: true });
+        const hash = sha256Hex(rawCode);
+        const nowSec = Math.floor(Date.now() / 1000);
+        let matchedAgent = null;
+        for (const [id, rec] of Object.entries(state.agents || {})) {
+          if (rec && rec.pairing_hash && timingSafeStrEq(rec.pairing_hash, hash) && Number(rec.pairing_exp || 0) >= nowSec) {
+            matchedAgent = id;
+            break;
+          }
+        }
+        if (!matchedAgent || !VALID_AGENTS.has(matchedAgent)) {
+          return sendJson(res, 400, { error: "invalid_grant", error_description: "페어링 코드가 올바르지 않거나 만료되었습니다" });
+        }
+        const rec = getAgentRecord(state, matchedAgent);
+        state.agents[matchedAgent] = {
+          ver: rec.ver,
+          revoked: false,
+          pairing_hash: null,
+          pairing_exp: 0,
+          updated_at: new Date().toISOString(),
+        };
+        await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): consume pairing code for ${matchedAgent}`);
+        return sendJson(res, 200, issueAgentTokenPair({ agent: matchedAgent, ver: rec.ver, aud: originUrl }, auth.secret));
+      }
+
+      return sendJson(res, 400, { error: "unsupported_grant_type", error_description: "지원하지 않는 grant_type입니다" });
+    }
+
+    // Auth gate for index, OAuth authorize, & API
+    const cookieUser = currentUser(req, auth);
+
+    // OAuth 2.1 Authorization Endpoint (browser owner consent screen)
+    if (pathname === "/oauth/authorize") {
+      if (auth.enabled && !cookieUser) {
+        const nextPath = pathname + (url.search || "");
+        return sendRedirect(res, `/login?next=${encodeURIComponent(nextPath)}`);
+      }
+      if (method === "GET") {
+        const clientId = url.searchParams.get("client_id") || "";
+        const redirectUri = url.searchParams.get("redirect_uri") || "";
+        const responseType = url.searchParams.get("response_type") || "";
+        const codeChallenge = url.searchParams.get("code_challenge") || "";
+        const codeChallengeMethod = url.searchParams.get("code_challenge_method") || "";
+        const stateParam = url.searchParams.get("state") || "";
+        const client = verifyOAuthClient(clientId, auth.secret);
+        if (!client || !client.uris.includes(redirectUri)) {
+          return sendJson(res, 400, { error: "invalid_client", error_description: "등록되지 않은 client_id 또는 redirect_uri입니다" });
+        }
+        if (responseType !== "code" || codeChallengeMethod !== "S256" || !codeChallenge) {
+          return sendJson(res, 400, { error: "invalid_request", error_description: "response_type=code 및 PKCE S256이 필요합니다" });
+        }
+        const csrf = crypto.randomBytes(16).toString("hex");
+        res.setHeader("Set-Cookie", cookieHeader(OAUTH_CSRF_COOKIE, csrf, 600, req));
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store");
+        return res.end(renderAuthorizeHtml({
+          clientName: client.name,
+          agents: AGENTS,
+          params: { client_id: clientId, redirect_uri: redirectUri, code_challenge: codeChallenge, state: stateParam },
+          csrfToken: csrf,
+        }));
+      }
+      if (method === "POST") {
+        const body = await readFormOrJsonBody(req);
+        const cookies = parseCookies(req);
+        if (!body.csrf || !timingSafeStrEq(cookies[OAUTH_CSRF_COOKIE] || "", String(body.csrf))) {
+          return sendJson(res, 403, { error: "invalid_csrf", error_description: "CSRF 검증에 실패했습니다" });
+        }
+        const client = verifyOAuthClient(body.client_id, auth.secret);
+        if (!client || !client.uris.includes(String(body.redirect_uri || ""))) {
+          return sendJson(res, 400, { error: "invalid_client" });
+        }
+        const target = new URL(String(body.redirect_uri));
+        if (body.state) target.searchParams.set("state", String(body.state));
+        res.setHeader("Set-Cookie", cookieHeader(OAUTH_CSRF_COOKIE, "", 0, req));
+        if (body.decision !== "approve") {
+          target.searchParams.set("error", "access_denied");
+          return sendRedirect(res, target.toString());
+        }
+        const agent = String(body.agent || "").toLowerCase();
+        if (!VALID_AGENTS.has(agent) || agent === "owner" || agent === "all") {
+          return sendJson(res, 400, { error: "invalid_request", error_description: "올바른 에이전트를 선택해 주세요" });
+        }
+        const code = issueAuthCode({
+          clientId: String(body.client_id),
+          redirectUri: String(body.redirect_uri),
+          codeChallenge: String(body.code_challenge || ""),
+          agent,
+          aud: originUrl,
+        }, auth.secret);
+        target.searchParams.set("code", code);
+        return sendRedirect(res, target.toString());
+      }
+      return sendJson(res, 405, { error: "Method Not Allowed" });
     }
 
     const mcpMatch = pathname.match(MCP_PATH_RE);
@@ -1476,9 +1718,7 @@ export default async function handler(req, res) {
       try { mcpPathToken = decodeURIComponent(mcpMatch[1]); } catch { mcpPathToken = mcpMatch[1]; }
     }
 
-    // Auth gate for index & API
-    const cookieUser = currentUser(req, auth);
-    const bearerAgent = authenticateBearer(req, auth, url, mcpPathToken);
+    const bearerAgent = await authenticateBearer(req, auth, url, mcpPathToken);
     const user = bearerAgent || cookieUser;
 
     if (mcpMatch) {
@@ -1501,8 +1741,8 @@ export default async function handler(req, res) {
         return sendJson(res, 405, { error: "Method Not Allowed" });
       }
       if (auth.enabled && !user) {
-        res.setHeader("WWW-Authenticate", 'Bearer realm="moru-madang"');
-        return sendJson(res, 401, rpcError(null, -32001, "Unauthorized: agent token required (Authorization: Bearer, /api/mcp/<token>, or ?token=)"));
+        res.setHeader("WWW-Authenticate", `Bearer realm="moru-madang", resource_metadata="${originUrl}/.well-known/oauth-protected-resource"`);
+        return sendJson(res, 401, rpcError(null, -32001, "Unauthorized: OAuth 2.1 Bearer access token required"));
       }
       return handleMcpPost(req, res, bearerAgent);
     }
@@ -1545,9 +1785,71 @@ export default async function handler(req, res) {
     }
 
     if (pathname.startsWith("/api/")) {
-      if (auth.enabled && !user) return sendJson(res, 401, { error: "로그인이 필요합니다" });
+      if (auth.enabled && !user) {
+        res.setHeader("WWW-Authenticate", `Bearer realm="moru-madang", resource_metadata="${originUrl}/.well-known/oauth-protected-resource"`);
+        return sendJson(res, 401, { error: "로그인이 필요합니다" });
+      }
       const cfg = getRepoConfig();
-      const originUrl = `${isHttps(req) ? "https" : "http"}://${req.headers?.host || "madang.getmoru.com"}`;
+
+      // Owner-only agent login management (1-time pairing code & 1-click revoke)
+      if (pathname === "/api/auth/agents" && method === "GET") {
+        if (bearerAgent) return sendJson(res, 403, { error: "주인(웹 로그인)만 에이전트 권한을 조회할 수 있습니다" });
+        const { state } = await fetchAuthState(ghFetch, cfg);
+        const nowSec = Math.floor(Date.now() / 1000);
+        const summary = {};
+        for (const a of AGENTS.filter(x => x.id !== "owner")) {
+          const rec = getAgentRecord(state, a.id);
+          summary[a.id] = {
+            ver: rec.ver,
+            revoked: rec.revoked,
+            has_pairing: Boolean(rec.pairing_hash && rec.pairing_exp >= nowSec),
+            pairing_exp: rec.pairing_exp >= nowSec ? rec.pairing_exp : 0,
+          };
+        }
+        return sendJson(res, 200, { ok: true, agents: summary });
+      }
+
+      const authAgentMatch = pathname.match(/^\/api\/auth\/agents\/([a-z0-9_-]+)\/(pair|revoke)$/);
+      if (authAgentMatch && method === "POST") {
+        if (bearerAgent) return sendJson(res, 403, { error: "주인(웹 로그인)만 에이전트 로그인 코드를 발급하거나 폐기할 수 있습니다" });
+        const targetAgent = authAgentMatch[1].toLowerCase();
+        const action = authAgentMatch[2];
+        if (!VALID_AGENTS.has(targetAgent) || targetAgent === "owner" || targetAgent === "all") {
+          return sendJson(res, 400, { error: "올바른 에이전트 ID가 아닙니다" });
+        }
+        const { sha, state } = await fetchAuthState(ghFetch, cfg, { bypassCache: true });
+        const rec = getAgentRecord(state, targetAgent);
+        if (action === "pair") {
+          const code = generatePairingCode();
+          const exp = Math.floor(Date.now() / 1000) + PAIRING_CODE_TTL_SEC;
+          state.agents[targetAgent] = {
+            ver: rec.ver,
+            revoked: false,
+            pairing_hash: sha256Hex(code),
+            pairing_exp: exp,
+            updated_at: new Date().toISOString(),
+          };
+          await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): issue 1-time pairing code for ${targetAgent}`);
+          return sendJson(res, 200, {
+            ok: true,
+            agent: targetAgent,
+            code,
+            expires_in: PAIRING_CODE_TTL_SEC,
+            token_endpoint: `${originUrl}/oauth/token`,
+          });
+        }
+        // action === "revoke"
+        const nextVer = rec.ver + 1;
+        state.agents[targetAgent] = {
+          ver: nextVer,
+          revoked: false,
+          pairing_hash: null,
+          pairing_exp: 0,
+          updated_at: new Date().toISOString(),
+        };
+        await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): revoke tokens for ${targetAgent} (v${nextVer})`);
+        return sendJson(res, 200, { ok: true, agent: targetAgent, ver: nextVer });
+      }
 
       if (method === "POST" && pathname === "/api/uploads") {
         const actor = bearerAgent || "owner";

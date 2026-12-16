@@ -1181,6 +1181,15 @@ function openSettings() {
 
   const agentCards = state.yard.agents.map(base => {
     const a = agentInfo(base.id);
+    const authBar = base.id !== "owner" ? `
+        <div class="field" style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px">
+          <span class="field-label">AI 로그인 · 권한 (OAuth 2.1)</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="btn-ghost" data-agent-pair="${esc(base.id)}" style="height:28px;padding:0 10px;font-size:12px">🔑 1회용 로그인 코드 발급</button>
+            <button type="button" class="btn-ghost" data-agent-revoke="${esc(base.id)}" style="height:28px;padding:0 10px;font-size:12px;color:#dc2626">🚫 권한 즉시 폐기</button>
+          </div>
+          <div class="agent-pair-out" data-pair-out="${esc(base.id)}" style="font-size:12px;color:var(--ink-2);margin-top:4px"></div>
+        </div>` : "";
     return `
       <div class="settings-agent-card">
         <div class="settings-agent-head">${agentIconSmall(a)} <span>${esc(base.id)}</span></div>
@@ -1206,6 +1215,7 @@ function openSettings() {
             ${COLOR_PRESETS.map(c => `<button type="button" class="char-opt ${a.color === c ? "on" : ""}" data-pick-field="color_${esc(base.id)}" data-pick-val="${c}" style="background:${c}"></button>`).join("")}
           </div>
         </div>
+        ${authBar}
       </div>`;
   }).join("");
 
@@ -1226,7 +1236,43 @@ $("#settings-reset").addEventListener("click", async () => {
 });
 
 let pendingAvatarField = null;
-document.addEventListener("click", e => {
+document.addEventListener("click", async e => {
+  const pairBtn = e.target.closest("[data-agent-pair]");
+  if (pairBtn) {
+    const id = pairBtn.dataset.agentPair;
+    const out = $(`[data-pair-out="${id}"]`);
+    pairBtn.disabled = true;
+    try {
+      const res = await api(`/api/auth/agents/${encodeURIComponent(id)}/pair`, {});
+      if (out) {
+        out.innerHTML = `1회용 코드 (10분 만료): <code class="md-code">${esc(res.code)}</code> · <code>POST ${esc(res.token_endpoint)}</code> (<code>grant_type=urn:madang:pairing</code>)`;
+      }
+      try { await navigator.clipboard.writeText(res.code); toast(`${id} 1회용 코드(${res.code})를 클립보드에 복사했습니다`); }
+      catch (_) { toast(`${id} 1회용 로그인 코드를 발급했습니다`); }
+    } catch (err) {
+      toast(err.message || "코드 발급 실패", "err");
+    } finally {
+      pairBtn.disabled = false;
+    }
+    return;
+  }
+  const revokeBtn = e.target.closest("[data-agent-revoke]");
+  if (revokeBtn) {
+    const id = revokeBtn.dataset.agentRevoke;
+    if (!confirm(`${id}의 기존 로그인 토큰을 모두 즉시 폐기할까요? (폐기 후 다시 로그인해야 합니다)`)) return;
+    revokeBtn.disabled = true;
+    try {
+      const res = await api(`/api/auth/agents/${encodeURIComponent(id)}/revoke`, {});
+      const out = $(`[data-pair-out="${id}"]`);
+      if (out) out.textContent = `권한 폐기 완료 (현재 버전 v${res.ver}) — 기존 토큰이 모두 무효화되었습니다.`;
+      toast(`${id}의 모든 토큰을 즉시 폐기했습니다 (v${res.ver})`);
+    } catch (err) {
+      toast(err.message || "폐기 실패", "err");
+    } finally {
+      revokeBtn.disabled = false;
+    }
+    return;
+  }
   const upAva = e.target.closest("[data-avatar-upload-field]");
   if (upAva) {
     pendingAvatarField = upAva.dataset.avatarUploadField;
