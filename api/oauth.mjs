@@ -2,10 +2,10 @@
 // + GitHub-backed per-agent revocation for moru-madang (zero runtime dependencies).
 import crypto from "node:crypto";
 
-export const ACCESS_TOKEN_TTL_SEC = 3600; // 1 hour
-export const REFRESH_TOKEN_TTL_SEC = 30 * 86400; // 30 days
+export const ACCESS_TOKEN_TTL_SEC = 30 * 86400; // 30 days
+export const REFRESH_TOKEN_TTL_SEC = 180 * 86400; // 180 days
 export const AUTH_CODE_TTL_SEC = 60; // 60 seconds
-export const PAIRING_CODE_TTL_SEC = 600; // 10 minutes
+export const PAIRING_CODE_TTL_SEC = 24 * 3600; // 24 hours
 const AUTH_STATE_PATH = "madang-auth.json";
 const AUTH_CACHE_TTL_MS = 30_000;
 

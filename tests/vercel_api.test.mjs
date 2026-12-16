@@ -32,7 +32,16 @@ test("stateless HMAC session signs, verifies, and rejects tampering", () => {
   assert.equal(verifySession(tok, secret, 1010), "alice");
   assert.equal(verifySession(tok + "x", secret, 1010), null);
   assert.equal(verifySession(tok, "wrong-secret", 1010), null);
-  assert.equal(verifySession(tok, secret, 1000 + 8 * 86400), null);
+  assert.equal(verifySession(tok, secret, 1000 + 89 * 86400), "alice");
+  assert.equal(verifySession(tok, secret, 1000 + 91 * 86400), null);
+});
+
+test("token TTLs: pairing 24h, access 30d, refresh 180d, auth code 60s", async () => {
+  const oauth = await import("../api/oauth.mjs");
+  assert.equal(oauth.PAIRING_CODE_TTL_SEC, 24 * 3600);
+  assert.equal(oauth.ACCESS_TOKEN_TTL_SEC, 30 * 86400);
+  assert.equal(oauth.REFRESH_TOKEN_TTL_SEC, 180 * 86400);
+  assert.equal(oauth.AUTH_CODE_TTL_SEC, 60);
 });
 
 test("issue metadata round-trips cleanly without polluting body", () => {

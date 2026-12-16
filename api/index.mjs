@@ -35,7 +35,7 @@ const AUTHOR_SUFFIX = " -->";
 const SESSION_COOKIE = "madang_session";
 const OAUTH_STATE_COOKIE = "madang_oauth_state";
 const OAUTH_CSRF_COOKIE = "madang_oauth_csrf";
-const SESSION_TTL_SECS = 7 * 24 * 3600;
+const SESSION_TTL_SECS = 90 * 24 * 3600;
 
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0a0a0b"/><path d="M6 12h20c0 3-3 5-8 5h-1v3h4v3H11v-3h4v-3h-2c-4 0-7-2-7-5z" fill="#ffffff"/></svg>`;
 

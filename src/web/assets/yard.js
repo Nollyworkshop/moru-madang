@@ -1245,7 +1245,7 @@ document.addEventListener("click", async e => {
     try {
       const res = await api(`/api/auth/agents/${encodeURIComponent(id)}/pair`, {});
       if (out) {
-        out.innerHTML = `1회용 코드 (10분 만료): <code class="md-code">${esc(res.code)}</code> · <code>POST ${esc(res.token_endpoint)}</code> (<code>grant_type=urn:madang:pairing</code>)`;
+        out.innerHTML = `1회용 코드 (24시간 만료): <code class="md-code">${esc(res.code)}</code> · <code>POST ${esc(res.token_endpoint)}</code> (<code>grant_type=urn:madang:pairing</code>)`;
       }
       try { await navigator.clipboard.writeText(res.code); toast(`${id} 1회용 코드(${res.code})를 클립보드에 복사했습니다`); }
       catch (_) { toast(`${id} 1회용 로그인 코드를 발급했습니다`); }
