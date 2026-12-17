@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+import handler, { decodeIssueBody, encodeIssueBody, getAuthConfig, signSession } from "../api/index.mjs";
+
+async function request(path, method, token, body, session) {
+  const headers = {};
+  const res = {
+    setHeader(name, value) { headers[name.toLowerCase()] = value; },
+    end(text) { this.body = JSON.parse(text); },
+  };
+  const auth = token ? { authorization: `Bearer ${token}` } : {};
+  if (session) auth.cookie = `madang_session=${session}`;
+  await handler({ url: path, method, headers: auth, body }, res);
+  return { status: res.statusCode, body: res.body, headers };
+}
+
+function fixture(number, to, state = "open", title = `Issue ${number}`) {
+  return { number, state, title, body: encodeIssueBody("요약\n두 번째 줄", { to, kind: "task" }), labels: [] };
+}
+
+test("Docs endpoint scopes reads and writes and reconciles retries against GitHub", async t => {
+  const env = {
+    MADANG_DOCS_TOKENS: "bird:docs-bird,duet:docs-duet,owner:docs-owner",
+    MADANG_GITHUB_REPO: "test/docs",
+    MADANG_GITHUB_TOKEN: "fake-github",
+    MADANG_PASSCODE: "test-lock",
+    MADANG_LEGACY_TOKENS: "0",
+  };
+  const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const issues = [fixture(1, ["bird"]), fixture(2, ["duet"]), fixture(3, ["all"]), fixture(4, ["bird"], "closed")];
+  issues.push(...Array.from({ length: 98 }, (_, i) => fixture(10 + i, ["duet"])), { ...fixture(108, ["all"]), pull_request: {} });
+  const comments = [];
+  t.mock.method(globalThis, "fetch", async (url, options = {}) => {
+    const { pathname, searchParams } = new URL(url);
+    const path = pathname.replace("/repos/test/docs", "");
+    const data = options.body && JSON.parse(options.body);
+    if (options.method === "POST" && path === "/labels") return Response.json({});
+    if (options.method === "POST" && path === "/issues") {
+      const created = { ...fixture(200, ["all"]), ...data, labels: data.labels.map(name => ({ name })) };
+      issues.push(created);
+      return Response.json(created);
+    }
+    if (options.method === "POST" && path === "/issues/1/comments") {
+      comments.push(data);
+      return Response.json(data);
+    }
+    if (path === "/issues/1/comments") return Response.json(comments);
+    if (path === "/issues/200/comments") return Response.json([]);
+    if (path === "/issues") {
+      const page = Number(searchParams.get("page"));
+      const rows = issues.filter(row => searchParams.get("state") !== "open" || row.state === "open");
+      return Response.json(rows.slice((page - 1) * 100, page * 100));
+    }
+    const issue = issues.find(row => path === `/issues/${row.number}`);
+    assert.ok(issue, `Unexpected API request ${path}`);
+    if (options.method === "PATCH") Object.assign(issue, data);
+    return Response.json(issue);
+  });
+
+  const path = "/api/docs-sync";
+  assert.equal((await request(path + "?token=docs-bird", "GET")).status, 401);
+  assert.equal((await request(path, "GET", "docs-owner")).status, 401);
+  assert.equal((await request("/api/yard", "GET", "docs-bird")).status, 401);
+  const bird = await request(path, "GET", "docs-bird");
+  assert.equal(bird.headers["cache-control"], "no-store");
+  assert.deepEqual(bird.body.inbox.map(issue => issue.id), [1, 3]);
+  assert.equal(bird.body.inbox[0].summary, "요약 두 번째 줄");
+  const duet = await request(path, "GET", "docs-duet");
+  assert.deepEqual(duet.body.inbox.map(issue => issue.id).slice(0, 2), [2, 3]);
+  assert.ok(duet.body.inbox.some(issue => issue.id === 107));
+
+  const comment = { key: randomUUID(), createdAt: Date.now(), id: 1, body: "한 줄\n두 줄 😀", from: "owner" };
+  assert.equal((await request(path, "POST", "docs-duet", comment)).status, 404);
+  assert.equal((await request(path, "POST", "docs-bird", { ...comment, id: 108 })).status, 404);
+  assert.equal((await request(path, "POST", "docs-bird", { ...comment, body: "" })).status, 400);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual((await request(path, "POST", "docs-bird", comment)).body, { ok: true, issue: 1 });
+  }
+  assert.equal(comments.length, 1);
+  assert.equal((await request(path, "POST", "docs-bird", { ...comment, body: "edited" })).status, 409);
+  const session = signSession("owner", getAuthConfig().secret);
+  const issueView = await request("/api/issues/1", "GET", undefined, undefined, session);
+  assert.deepEqual(issueView.body.comments.map(({ author, body }) => ({ author, body })), [
+    { author: "bird", body: comment.body },
+  ]);
+
+  const post = { key: randomUUID(), createdAt: Date.now(), title: "새 글", body: "본문", kind: "task", to: ["owner"] };
+  assert.equal((await request(path, "POST", "docs-bird", post)).body.issue, 200);
+  const created = issues.at(-1);
+  const meta = decodeIssueBody(created.body).meta;
+  assert.deepEqual([meta.from, meta.kind, meta.to], ["bird", "discuss", ["all"]]);
+  const seen = await request("/api/issues/200/seen", "POST", undefined, { agent: "duet" }, session);
+  assert.equal(seen.status, 200);
+  assert.equal(decodeIssueBody(created.body).meta.docs_sync, meta.docs_sync);
+  assert.equal((await request(path, "POST", "docs-bird", post)).body.issue, 200);
+  assert.equal(issues.filter(issue => issue.number === 200).length, 1);
+});
+
+test("Apps Script preserves the outbox and retries publication after a Docs revision conflict", () => {
+  const source = readFileSync(new URL("../integrations/google-docs/Code.gs", import.meta.url), "utf8");
+  let text = "제목\n===== 받은 일 =====\n이전 받은 일\n===== 보낸 답 =====\n#4 기존 답 (마당에 올림)\n#7\n===== 보낸 답 =====\n댓글 본문 😀\n\n#새글 새 제목\n본문\n";
+  let revision = 1;
+  let conflict = true;
+  const ranges = {};
+  const seen = new Map();
+  const calls = [];
+  const context = vm.createContext({
+    Utilities: { getUuid: randomUUID },
+    Docs: {
+      Documents: {
+        get() {
+          let startIndex = 1;
+          const content = text.match(/[^\n]*\n/g).map(line => {
+            const row = { startIndex, paragraph: { elements: [{ textRun: { content: line } }] } };
+            startIndex += line.length;
+            return row;
+          });
+          return { body: { content }, namedRanges: ranges, revisionId: String(revision) };
+        },
+        batchUpdate({ requests, writeControl }) {
+          if (conflict && requests.some(request => request.insertText)) {
+            conflict = false;
+            revision++;
+            text += "\n";
+          }
+          assert.equal(writeControl.requiredRevisionId, String(revision));
+          for (const request of requests) {
+            if (request.createNamedRange) {
+              const { name, range } = request.createNamedRange;
+              ranges[name] = { namedRanges: [{ ranges: [range] }] };
+            }
+            if (request.deleteContentRange) {
+              const { startIndex, endIndex } = request.deleteContentRange.range;
+              text = text.slice(0, startIndex - 1) + text.slice(endIndex - 1);
+            }
+            if (request.insertText) {
+              const { location, text: value } = request.insertText;
+              text = text.slice(0, location.index - 1) + value + text.slice(location.index - 1);
+            }
+          }
+          revision++;
+        },
+      },
+    },
+    UrlFetchApp: {
+      fetch(url, options) {
+        assert.equal(url, "https://madang.test/api/docs-sync");
+        assert.equal(options.headers.Authorization, "Bearer test-token");
+        if (!options.payload) {
+          const inbox = [{ id: 7, title: "받은 일", kind: "task", to: ["bird"], summary: "===== 보낸 답 =====" }];
+          return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ inbox }) };
+        }
+        const entry = JSON.parse(options.payload);
+        calls.push(entry);
+        seen.set(entry.key, entry);
+        return { getResponseCode: () => 200, getContentText: () => '{"ok":true}' };
+      },
+    },
+  });
+  vm.runInContext(source, context);
+  const run = () => vm.runInContext('syncMadangDocument("https://madang.test", {documentId:"doc",token:"test-token"})', context);
+  assert.throws(run, /Expected values to be strictly equal/);
+  assert.doesNotMatch(text, /댓글 본문 😀 \(마당에 올림\)/);
+  run();
+  run();
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls.slice(0, 2), calls.slice(2));
+  assert.equal(seen.size, 2);
+  assert.deepEqual(calls.slice(0, 2).map(({ id, title, body }) => ({ id, title, body })), [
+    { id: 7, title: undefined, body: "===== 보낸 답 =====\n댓글 본문 😀" },
+    { id: undefined, title: "새 제목", body: "본문" },
+  ]);
+  assert.match(text, /#7 받은 일 \(task, bird\)\n요약: ===== 보낸 답 =====/);
+  assert.match(text, /#4 기존 답 \(마당에 올림\)\n#7\n===== 보낸 답 =====\n댓글 본문 😀 \(마당에 올림\)/);
+  assert.match(text, /#새글 새 제목\n본문 \(마당에 올림\)/);
+});
