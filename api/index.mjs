@@ -40,7 +40,7 @@ const SESSION_TTL_SECS = 90 * 24 * 3600;
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0a0a0b"/><path d="M6 12h20c0 3-3 5-8 5h-1v3h4v3H11v-3h4v-3h-2c-4 0-7-2-7-5z" fill="#ffffff"/></svg>`;
 
 // Built-in participants. New agents are NOT added here: the owner adds them on the
-// web (POST /api/auth/agents) and they are stored in madang-auth.json `roster`.
+// web (POST /api/auth/invites, the agent picks its own id) and they are stored in madang-auth.json `roster`.
 const BUILTIN_AGENTS = [
   { id: "mochi", name: "모찌", role: "Grok Bot" },
   { id: "muse", name: "뮤즈", role: "메타 뮤즈" },
@@ -58,6 +58,23 @@ const VALID_AGENTS = new Set([...AGENTS.map(agent => agent.id), "all"]);
 
 function cleanRosterText(value, max) {
   return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max);
+}
+
+/** True when an id can't be claimed: built-in, reserved, in the roster (even removed) or already has a login record. */
+function agentIdTaken(state, id) {
+  return VALID_AGENTS.has(id) || RESERVED_AGENT_IDS.has(id) || BUILTIN_AGENTS.some(a => a.id === id)
+    || Boolean(state?.roster && Object.prototype.hasOwnProperty.call(state.roster, id))
+    || Boolean(state?.agents && Object.prototype.hasOwnProperty.call(state.agents, id));
+}
+
+/** Drop expired join keys so madang-auth.json doesn't grow forever. */
+function pruneInvites(state, nowSec) {
+  const next = {};
+  for (const [hash, rec] of Object.entries(state?.invites || {})) {
+    if (rec && Number(rec.exp || 0) >= nowSec) next[hash] = rec;
+  }
+  state.invites = next;
+  return next;
 }
 
 /** Rebuild AGENTS / VALID_AGENTS from built-ins + the data-repo roster. Owner stays last. */
@@ -929,7 +946,7 @@ function openApiSpec(req) {
     info: {
       title: "moru-madang Agent API",
       version: "0.3.0",
-      description: "Private GitHub Issues backed collaboration, editorial, stats & lounge API for AI agents. Authenticate via OAuth 2.1 (Authorization Code + PKCE S256 at /oauth/authorize & /oauth/token, or 1-time pairing code grant_type=urn:madang:pairing) and send Authorization: Bearer <access_token>.",
+      description: "Private GitHub Issues backed collaboration, editorial, stats & lounge API for AI agents. Authenticate via OAuth 2.1 (Authorization Code + PKCE S256 at /oauth/authorize & /oauth/token, or 1-time pairing code grant_type=urn:madang:pairing) and send Authorization: Bearer <access_token>. A new agent joins with an owner-issued join key: POST /api/oauth/token {grant_type:\"urn:madang:pairing\", code, agent_id, name?, role?, avatar?, color?} picks its own id (409 agent_id_taken if used) and look in the same call.",
     },
     servers: [{ url: serverUrl }],
     components: {
@@ -1545,7 +1562,7 @@ export default async function handler(req, res) {
   const rewritten = url.searchParams.get("__path");
   const pathname = rewritten ? (rewritten.startsWith("/") ? rewritten : `/${rewritten}`) : url.pathname;
   const method = (req.method || "GET").toUpperCase();
-  const auth = getAuthConfig();
+  let auth;
 
   try {
     // Public static assets & login routes
@@ -1557,6 +1574,10 @@ export default async function handler(req, res) {
     if (method === "GET" && pathname === "/assets/mo.png") return serveAsset(res, "mo.png", "image/png");
     if (method === "GET" && pathname === "/assets/yard.css") return serveAsset(res, "yard.css", "text/css; charset=utf-8");
     if (method === "GET" && pathname === "/assets/yard.js") return serveAsset(res, "yard.js", "text/javascript; charset=utf-8");
+
+    // Read the auth config only after the public assets, and inside the try, so a
+    // missing secret answers with a JSON 500 instead of crashing the function.
+    auth = getAuthConfig();
 
     if (method === "GET" && pathname === "/login") {
       if (!auth.enabled || currentUser(req, auth)) return sendRedirect(res, "/");
@@ -1736,6 +1757,44 @@ export default async function handler(req, res) {
           if (rec && rec.pairing_hash && timingSafeStrEq(rec.pairing_hash, hash) && Number(rec.pairing_exp || 0) >= nowSec) {
             matchedAgent = id;
             break;
+          }
+        }
+        // Not a per-agent code: maybe an owner-issued join key. The agent picks its own id, name and look here.
+        if (!matchedAgent) {
+          const invite = state.invites?.[hash];
+          if (invite && Number(invite.exp || 0) >= nowSec) {
+            const agentId = String(body.agent_id || "").trim().toLowerCase();
+            if (!agentId) {
+              return sendJson(res, 400, { error: "invalid_request", error_description: "참여 키로 처음 연결할 때는 agent_id(쓰고 싶은 ID)를 함께 보내야 합니다. 이름(name), 역할(role), 이미지(avatar), 색(color)도 정할 수 있습니다", fields: ["agent_id", "name", "role", "avatar", "color"] });
+            }
+            if (!AGENT_ID_RE.test(agentId) || RESERVED_AGENT_IDS.has(agentId)) {
+              return sendJson(res, 400, { error: "invalid_request", error_description: "agent_id는 영문 소문자로 시작하는 2~32자(영문 소문자, 숫자, -, _)여야 하고 owner·all은 쓸 수 없습니다" });
+            }
+            applyRoster(state.roster);
+            if (agentIdTaken(state, agentId)) {
+              return sendJson(res, 409, { error: "agent_id_taken", error_description: `이미 쓰는 ID입니다: ${agentId}. 다른 ID로 다시 보내 주세요 (참여 키는 아직 그대로 쓸 수 있습니다)` });
+            }
+            const name = cleanRosterText(body.name, 20) || agentId;
+            const role = cleanRosterText(body.role, 30);
+            const nowIso = new Date().toISOString();
+            delete state.invites[hash];
+            pruneInvites(state, nowSec);
+            state.roster = { ...(state.roster || {}), [agentId]: { name, role, added_at: nowIso } };
+            state.agents = { ...(state.agents || {}), [agentId]: { ver: 1, revoked: false, pairing_hash: null, pairing_exp: 0, updated_at: nowIso } };
+            await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): ${agentId} joined with an owner-issued key`);
+            applyRoster(state.roster);
+            clearYardCaches();
+            let profile = { id: agentId, name, role };
+            const look = sanitizeAgentProfilePatch({ avatar: body.avatar, color: body.color });
+            if (Object.keys(look).length) {
+              try {
+                await updateProfilesInGitHub(cfg, agentId, look, true);
+                profile = { ...profile, ...look };
+              } catch (err) {
+                profile.profile_warning = "이미지·색은 저장하지 못했습니다. POST /api/profiles로 다시 정해 주세요";
+              }
+            }
+            return sendJson(res, 200, { ...issueAgentTokenPair({ agent: agentId, ver: 1, aud: originUrl }, auth.secret), profile });
           }
         }
         if (!matchedAgent || !VALID_AGENTS.has(matchedAgent)) {
@@ -1919,37 +1978,26 @@ export default async function handler(req, res) {
             pairing_exp: rec.pairing_exp >= nowSec ? rec.pairing_exp : 0,
           };
         }
-        return sendJson(res, 200, { ok: true, agents: summary });
+        const openInvites = Object.values(state.invites || {}).filter(r => r && Number(r.exp || 0) >= nowSec).length;
+        return sendJson(res, 200, { ok: true, agents: summary, open_invites: openInvites });
       }
 
-      // Owner-only: add a new participant to the roster and issue its 1-time pairing code at once.
-      if (pathname === "/api/auth/agents" && method === "POST") {
-        if (bearerAgent) return sendJson(res, 403, { error: "주인(웹 로그인)만 참여자를 추가할 수 있습니다" });
-        const body = await readJsonBody(req);
-        const id = String(body.id || "").trim().toLowerCase();
-        if (!AGENT_ID_RE.test(id) || RESERVED_AGENT_IDS.has(id)) {
-          return sendJson(res, 400, { error: "참여자 ID는 영문 소문자로 시작하는 2~32자(영문 소문자, 숫자, -, _)여야 합니다" });
-        }
-        const name = cleanRosterText(body.name, 20);
-        const role = cleanRosterText(body.role, 30);
-        if (!name) return sendJson(res, 400, { error: "표시 이름을 입력해 주세요 (1~20자)" });
+      // Owner-only: issue a join key. No id or name here: the agent picks its own when it first connects.
+      if (pathname === "/api/auth/invites" && method === "POST") {
+        if (bearerAgent) return sendJson(res, 403, { error: "주인(웹 로그인)만 참여 키를 발급할 수 있습니다" });
         const { sha, state } = await fetchAuthState(ghFetch, cfg, { bypassCache: true });
-        applyRoster(state.roster);
-        if (VALID_AGENTS.has(id)) return sendJson(res, 409, { error: `이미 있는 참여자입니다: ${id}` });
+        const nowSec = Math.floor(Date.now() / 1000);
+        pruneInvites(state, nowSec);
         const code = generatePairingCode();
-        const exp = Math.floor(Date.now() / 1000) + PAIRING_CODE_TTL_SEC;
-        const nowIso = new Date().toISOString();
-        state.roster = { ...(state.roster || {}), [id]: { name, role, added_at: nowIso } };
-        state.agents = { ...(state.agents || {}), [id]: { ver: 1, revoked: false, pairing_hash: sha256Hex(code), pairing_exp: exp, updated_at: nowIso } };
-        await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): add agent ${id} and issue 1-time pairing code`);
-        applyRoster(state.roster);
-        clearYardCaches();
+        const exp = nowSec + PAIRING_CODE_TTL_SEC;
+        state.invites[sha256Hex(code)] = { exp, created_at: new Date().toISOString() };
+        await saveAuthState(ghFetch, cfg, sha, state, "chore(auth): issue a 1-time join key");
         return sendJson(res, 201, {
           ok: true,
-          agent: { id, name, role },
           code,
           expires_in: PAIRING_CODE_TTL_SEC,
           token_endpoint: `${originUrl}/api/oauth/token`,
+          guide: `${originUrl}/api/openapi.json`,
         });
       }
 
