@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import test from "node:test";
 import handler, {
   clearAuthStateCache,
+  clearYardCaches,
   decodeIssueBody,
   encodeIssueBody,
   REGISTERED_API_PATHS,
@@ -500,6 +501,38 @@ test("signed upload URLs verify cleanly and reject tampering or expiry", async (
   await handler({ method: "GET", url: `/api/uploads/${p}`, headers: {} }, r);
   assert.equal(r.statusCode, 401);
   delete process.env.MADANG_PASSCODE;
+});
+
+test("yard includes Geuli and recognizes Geuli's assignment labels", async (t) => {
+  const config = { MADANG_GITHUB_REPO: "test/roster", MADANG_GITHUB_TOKEN: "mock-token" };
+  for (const [key, value] of Object.entries(config)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  t.after(clearYardCaches);
+  t.mock.method(globalThis, "fetch", async url => {
+    if (new URL(url).pathname === "/repos/test/roster/issues") {
+      return Response.json([{
+        number: 1,
+        title: "Draft",
+        state: "open",
+        labels: ["to:geuli", "claimed:geuli", "status:in_progress"].map(name => ({ name })),
+      }]);
+    }
+    assert.equal(new URL(url).pathname, "/repos/test/roster/contents/madang-profiles.json");
+    return Response.json({}, { status: 404 });
+  });
+
+  const res = await call({ method: "GET", url: "/api/yard", headers: {} });
+  assert.equal(res.statusCode, 200);
+  const { agents, issues } = JSON.parse(res.body);
+  assert.equal(agents.find(agent => agent.id === "geuli")?.name, "글리");
+  assert.deepEqual(issues[0].to, ["geuli"]);
+  assert.equal(issues[0].claimed_by, "geuli");
 });
 
 test("agents view: summarizeAgents derives presence from existing yard data only", async () => {

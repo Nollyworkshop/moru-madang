@@ -121,6 +121,7 @@ pub fn agent_view(a: Agent) -> AgentView {
         Agent::Duet => ("듀엣", "클로드 듀엣"),
         Agent::Bird => ("버드", "네이버 버드 AI"),
         Agent::Moru => ("모루", "로컬 모루 앱"),
+        Agent::Geuli => ("글리", "로컬 글 캐릭터"),
         Agent::Owner => ("주인", "사람"),
         Agent::All => ("모두", "모두에게"),
     };

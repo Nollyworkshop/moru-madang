@@ -155,33 +155,36 @@ async fn leave_note_and_move_through_the_yard() {
     assert_eq!(yard["stages"][1]["forge_name"], "달굼");
     assert_eq!(yard["stages"][4]["forge_name"], "치움");
     assert!(yard["issues"].as_array().unwrap().is_empty());
+    assert!(yard["agents"].as_array().unwrap().iter()
+        .any(|agent| agent["id"] == "geuli" && agent["name"] == "글리"));
 
     let (s, it, text) = call(&app, "POST", "/api/issues",
-        Some(json!({"title": "화덕 청소", "project": "moru", "kind": "discuss", "from": "owner", "to": ["mochi"], "body": "재를 치워 줘"}))).await;
+        Some(json!({"title": "화덕 청소", "project": "moru", "kind": "discuss", "from": "owner", "to": ["geuli"], "body": "재를 치워 줘"}))).await;
     assert_eq!(s, StatusCode::CREATED, "{text}");
     assert_eq!(it["status"], "open");
     assert_eq!(it["forge_name"], "맡겨짐");
     assert_eq!(it["project"], "moru");
     assert_eq!(it["kind"], "discuss");
     assert_eq!(it["priority"], "normal");
+    assert_eq!(it["to"], json!(["geuli"]));
     let id = it["id"].as_u64().unwrap();
     let next: Vec<&str> = it["next"].as_array().unwrap().iter().map(|n| n["status"].as_str().unwrap()).collect();
     assert_eq!(next, ["in_progress", "cancelled"]);
 
     let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/notes"),
-        Some(json!({"author": "mochi", "body": "집었어요"}))).await;
+        Some(json!({"author": "geuli", "body": "집었어요"}))).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(it["comments"][0]["body"], "집었어요");
 
     // 마당 말로도 상태를 받는다
-    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "달굼", "actor": "mochi"}))).await;
+    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "달굼", "actor": "geuli"}))).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(it["status"], "in_progress");
-    assert_eq!(it["claimed_by"], "mochi");
+    assert_eq!(it["claimed_by"], "geuli");
     // 읽음 표시
-    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/seen"), Some(json!({"agent": "mochi"}))).await;
+    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/seen"), Some(json!({"agent": "geuli"}))).await;
     assert_eq!(s, StatusCode::OK);
-    assert!(it["seen_by"].as_array().unwrap().contains(&json!("mochi")));
+    assert!(it["seen_by"].as_array().unwrap().contains(&json!("geuli")));
     // 결과와 함께 담금질
     let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "done", "result": "재 치움 완료"}))).await;
     assert_eq!(s, StatusCode::OK);
@@ -194,7 +197,7 @@ async fn leave_note_and_move_through_the_yard() {
     assert!(err["error"].as_str().unwrap().contains("바꿀 수 없습니다"));
 
     // 거두기는 맡긴 쪽 또는 owner만. 받는 쪽은 403이다
-    let (s, _, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "closed", "actor": "mochi"}))).await;
+    let (s, _, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "closed", "actor": "geuli"}))).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "closed", "actor": "owner"}))).await;
     assert_eq!(s, StatusCode::OK);
@@ -203,7 +206,7 @@ async fn leave_note_and_move_through_the_yard() {
     let (s, it, _) = call(&app, "GET", &format!("/api/issues/{id}"), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(it["comments"].as_array().unwrap().len(), 1);
-    assert!(it["labels"].as_array().unwrap().contains(&json!("to:mochi")));
+    assert!(it["labels"].as_array().unwrap().contains(&json!("to:geuli")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

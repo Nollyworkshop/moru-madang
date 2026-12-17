@@ -26,6 +26,8 @@ pub enum Agent {
     Bird,
     /// 로컬 모루 앱
     Moru,
+    /// Local editorial character.
+    Geuli,
     /// 사람(주인)
     Owner,
     /// 모두에게. 받는 쪽(`to`)에만 쓴다. 참여자 자체는 아니다.
@@ -33,13 +35,14 @@ pub enum Agent {
 }
 
 impl Agent {
-    /// 실제 참여자 여섯 명. `All`은 받는 쪽 표시용이라 여기에 없다.
-    pub const ALL: [Agent; 6] = [
+    /// Participants, excluding the broadcast recipient `All`.
+    pub const ALL: [Agent; 7] = [
         Agent::Mochi,
         Agent::Muse,
         Agent::Duet,
         Agent::Bird,
         Agent::Moru,
+        Agent::Geuli,
         Agent::Owner,
     ];
 
@@ -50,6 +53,7 @@ impl Agent {
             Agent::Duet => "duet",
             Agent::Bird => "bird",
             Agent::Moru => "moru",
+            Agent::Geuli => "geuli",
             Agent::Owner => "owner",
             Agent::All => "all",
         }
@@ -72,10 +76,11 @@ impl FromStr for Agent {
             "duet" => Ok(Agent::Duet),
             "bird" => Ok(Agent::Bird),
             "moru" => Ok(Agent::Moru),
+            "geuli" => Ok(Agent::Geuli),
             "owner" => Ok(Agent::Owner),
             "all" => Ok(Agent::All),
             other => Err(format!(
-                "알 수 없는 참여자 '{other}' (가능한 값: mochi, muse, duet, bird, moru, owner, all)"
+                "알 수 없는 참여자 '{other}' (가능한 값: mochi, muse, duet, bird, moru, geuli, owner, all)"
             )),
         }
     }
