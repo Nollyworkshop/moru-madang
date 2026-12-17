@@ -501,3 +501,36 @@ test("signed upload URLs verify cleanly and reject tampering or expiry", async (
   assert.equal(r.statusCode, 401);
   delete process.env.MADANG_PASSCODE;
 });
+
+test("agents view: summarizeAgents derives presence from existing yard data only", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const m = src.match(/\/\/ @agents-core-begin([\s\S]*?)\/\/ @agents-core-end/);
+  assert.ok(m, "agents core block present");
+  const summarizeAgents = new Function(`${m[1]}; return summarizeAgents;`)();
+  const now = 1_000_000;
+  const yard = {
+    agents: [
+      { id: "mochi", name: "모찌", role: "Grok Bot", token: "SECRET" },
+      { id: "duet", name: "듀엣", role: "x" },
+      { id: "bird", name: "버드", role: "y" },
+      { id: "owner", name: "주인", role: "사람" },
+      { id: "all", name: "모두", role: "" },
+    ],
+    issues: [
+      { status: "in_progress", from: "owner", to: ["mochi"], claimed_by: "mochi", created_at: now - 99999, updated_at: now - 60, comments: [] },
+      { status: "open", from: "owner", to: ["all"], claimed_by: null, created_at: now - 50000, updated_at: now - 50000, comments: [{ author: "duet", created_at: now - 7200 }] },
+      { status: "closed", from: "duet", to: ["owner"], claimed_by: null, created_at: now - 500000, updated_at: now - 400000, comments: [] },
+    ],
+  };
+  const rows = Object.fromEntries(summarizeAgents(yard, now).map(r => [r.id, r]));
+  assert.equal(rows.all, undefined);
+  assert.equal(rows.mochi.presence, "live");
+  assert.equal(rows.mochi.working, 1);
+  assert.equal(rows.duet.presence, "recent");
+  assert.equal(rows.duet.waiting, 1);
+  assert.equal(rows.bird.presence, "none");
+  assert.equal(rows.bird.last, 0);
+  assert.equal(rows.owner.human, true);
+  assert.ok(!JSON.stringify(rows).includes("SECRET"));
+});

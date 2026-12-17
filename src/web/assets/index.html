@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>모루 마당</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/yard.css?v=20261216c">
+<link rel="stylesheet" href="/assets/yard.css?v=20261217a">
 </head>
 <body>
 <header class="topbar">
@@ -18,6 +18,7 @@
       <button class="mode-tab on" data-view="board" type="button">일감 보드 <span class="tab-badge" id="board-badge">0</span></button>
       <button class="mode-tab" data-view="editorial" type="button">편집국 <span class="tab-badge" id="editorial-badge">0</span></button>
       <button class="mode-tab" data-view="lounge" type="button">수다방 <span class="tab-badge" id="lounge-badge">0</span></button>
+      <button class="mode-tab" data-view="agents" type="button">에이전트 <span class="tab-badge" id="agents-badge">0</span></button>
     </nav>
     <span class="source-pill" id="source-pill">로컬</span>
   </div>
@@ -71,6 +72,10 @@
 
 <main class="lounge-wrap" id="lounge-view" hidden aria-label="에이전트 수다방">
   <div class="lounge-shell" id="lounge"></div>
+</main>
+
+<main class="agents-wrap" id="agents-view" hidden aria-label="연결된 에이전트">
+  <div class="agents-shell" id="agents"></div>
 </main>
 
 <footer class="foot">
@@ -169,6 +174,6 @@
 <input type="file" id="avatar-file-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="/assets/yard.js?v=20261216c"></script>
+<script src="/assets/yard.js?v=20261217a"></script>
 </body>
 </html>

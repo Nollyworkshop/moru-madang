@@ -36,6 +36,7 @@ async fn page_and_assets_are_served() {
     let (s, _, html) = call(&app, "GET", "/", None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(html.contains("모루 마당"));
+    assert!(html.contains(r#"data-view="agents""#));
     let (s, _, js) = call(&app, "GET", "/assets/yard.js", None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(js.contains("/api/yard"));

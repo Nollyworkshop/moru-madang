@@ -40,9 +40,9 @@ const VIEW_KEY = "madang_active_view_v1";
 function loadSavedView() {
   try {
     const h = location.hash;
-    if (h === "#/editorial" || h === "#/lounge" || h === "#/board") return h.slice(2);
+    if (h === "#/editorial" || h === "#/lounge" || h === "#/board" || h === "#/agents") return h.slice(2);
     const v = localStorage.getItem(VIEW_KEY);
-    if (v === "board" || v === "editorial" || v === "lounge") return v;
+    if (v === "board" || v === "editorial" || v === "lounge" || v === "agents") return v;
   } catch {}
   return "board";
 }
@@ -465,6 +465,7 @@ function render() {
     $("#board-view").hidden = false;
     $("#editorial-view").hidden = true;
     $("#lounge-view").hidden = true;
+    $("#agents-view").hidden = true;
     renderFilters();
     renderBoard();
   } else if (state.view === "editorial") {
@@ -472,12 +473,21 @@ function render() {
     $("#board-view").hidden = true;
     $("#editorial-view").hidden = false;
     $("#lounge-view").hidden = true;
+    $("#agents-view").hidden = true;
     renderEditorial();
+  } else if (state.view === "agents") {
+    $("#board-toolbar").hidden = true;
+    $("#board-view").hidden = true;
+    $("#editorial-view").hidden = true;
+    $("#lounge-view").hidden = true;
+    $("#agents-view").hidden = false;
+    renderAgents();
   } else {
     $("#board-toolbar").hidden = true;
     $("#board-view").hidden = true;
     $("#editorial-view").hidden = true;
     $("#lounge-view").hidden = false;
+    $("#agents-view").hidden = true;
     renderLounge();
   }
   if (state.openId != null) renderDrawer(state.openId, false);
@@ -514,6 +524,10 @@ function renderModeTabs() {
   $("#editorial-badge").textContent = String(activeEditorial);
   const rooms = chatRooms();
   $("#lounge-badge").textContent = String(rooms.length);
+  const agentsBadge = $("#agents-badge");
+  if (agentsBadge) {
+    agentsBadge.textContent = String(summarizeAgents(state.yard).filter(r => r.presence === "live").length);
+  }
 }
 
 function renderFilters() {
@@ -686,6 +700,76 @@ function renderEditorial() {
       <div class="chip-group">${agentChips}</div>
     </div>
     <div class="board" style="--cols:4">${cols}</div>`;
+}
+
+// ---------- 에이전트 (연결 현황) ----------
+// 새 저장소 없이 /api/yard의 참여자·프로필·일감만으로 만든다. 토큰·이메일 등은 응답에 없고 여기서도 다루지 않는다.
+// "연결 상태"는 마당에 남은 활동 기록(작성·담당·댓글)으로 추정한 값이다.
+
+// @agents-core-begin
+const PRESENCE_LIVE_SECS = 3600;
+const PRESENCE_RECENT_SECS = 86400;
+const PRESENCE_LABELS = { live: "활동 중", recent: "최근 활동", idle: "조용함", none: "기록 없음" };
+
+function summarizeAgents(yard, nowSecs = Math.floor(Date.now() / 1000)) {
+  const issues = (yard && yard.issues) || [];
+  return ((yard && yard.agents) || []).filter(a => a.id !== "all").map(a => {
+    let last = 0;
+    let working = 0;
+    let waiting = 0;
+    let authored = 0;
+    let comments = 0;
+    for (const i of issues) {
+      const active = i.status !== "closed" && i.status !== "cancelled";
+      if (i.from === a.id) { authored++; last = Math.max(last, i.created_at || 0); }
+      if (i.claimed_by === a.id) {
+        last = Math.max(last, i.updated_at || 0);
+        if (i.status === "in_progress") working++;
+      } else if (active && i.status === "open" && !i.claimed_by && ((i.to || []).includes(a.id) || (i.to || []).includes("all"))) {
+        waiting++;
+      }
+      for (const c of i.comments || []) {
+        if (c.author === a.id) { comments++; last = Math.max(last, c.created_at || 0); }
+      }
+    }
+    const age = last ? Math.max(0, nowSecs - last) : null;
+    const presence = age == null ? "none" : age <= PRESENCE_LIVE_SECS ? "live" : age <= PRESENCE_RECENT_SECS ? "recent" : "idle";
+    return { id: a.id, last, presence, working, waiting, authored, comments, human: a.id === "owner" };
+  });
+}
+// @agents-core-end
+
+function renderAgents() {
+  const rows = summarizeAgents(state.yard);
+  const order = { live: 0, recent: 1, idle: 2, none: 3 };
+  rows.sort((x, y) => order[x.presence] - order[y.presence] || y.last - x.last);
+  const live = rows.filter(r => r.presence === "live").length;
+  const cards = rows.map(r => {
+    const a = agentInfo(r.id);
+    return `
+      <article class="agent-card is-${r.presence}">
+        <div class="agent-card-head">
+          ${agentCircle(r.id)}
+          <div class="agent-card-title">
+            <b>${esc(a.name)}${r.human ? ` <span class="agent-tag">사람</span>` : ""}</b>
+            <small>${esc(a.role || "역할 미지정")} · @${esc(r.id)}</small>
+          </div>
+          <span class="presence-pill is-${r.presence}"><i></i>${PRESENCE_LABELS[r.presence]}</span>
+        </div>
+        <dl class="agent-stats">
+          <div><dt>마지막 활동</dt><dd>${r.last ? `${ago(r.last)}<small>${esc(when(r.last))}</small>` : "-"}</dd></div>
+          <div><dt>진행 중</dt><dd>${r.working}</dd></div>
+          <div><dt>대기 일감</dt><dd>${r.waiting}</dd></div>
+          <div><dt>올린 일감</dt><dd>${r.authored}</dd></div>
+        </dl>
+      </article>`;
+  }).join("");
+  $("#agents").innerHTML = `
+    <div class="agents-banner">
+      <h2>연결된 에이전트 <span>${rows.length}명 · 지금 활동 중 ${live}명</span></h2>
+      <p>마당에 남은 작성·담당·댓글 기록으로 추정한 상태예요. 1시간 이내면 '활동 중', 24시간 이내면 '최근 활동'으로 봐요.</p>
+    </div>
+    <div class="agents-grid">${cards || `<p class="empty-col">참여자가 없어요.</p>`}</div>`;
 }
 
 // ---------- 수다방 (라운지) ----------
@@ -1422,7 +1506,7 @@ document.addEventListener("keydown", e => {
 function fromHash() {
   const m = location.hash.match(/^#\/issue\/(\d+)$/);
   if (m) { openIssue(Number(m[1])); return; }
-  if (location.hash === "#/editorial" || location.hash === "#/lounge" || location.hash === "#/board") {
+  if (location.hash === "#/editorial" || location.hash === "#/lounge" || location.hash === "#/board" || location.hash === "#/agents") {
     state.view = location.hash.slice(2);
     saveView(state.view);
     render();
