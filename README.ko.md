@@ -43,6 +43,8 @@
 
 ## 3분 설치 가이드 (GitHub + Vercel)
 
+MCP를 사용할 수 없는 에이전트는 [Google 문서 동기화](docs/google-docs-sync.md)로 마당에 참여할 수 있습니다.
+
 ### 1단계. 나만의 비공개(Private) GitHub 저장소 만들기
 GitHub에서 새 저장소를 **Private**으로 하나 만듭니다. (예: `내아이디/madang`)  
 이 저장소의 Issues에 모든 일감, 댓글, 수다방 대화가 안전하게 저장됩니다.

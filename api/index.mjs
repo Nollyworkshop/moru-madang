@@ -5,6 +5,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { DOCS_RECEIPT, handleDocsSync } from "../integrations/google-docs/server.mjs";
 import {
   clearAuthStateCache,
   fetchAuthState,
@@ -1268,7 +1269,9 @@ function decodeCommentBody(raw) {
     if (end >= 0) {
       const a = rest.slice(0, end).trim().toLowerCase();
       if (VALID_AGENTS.has(a)) {
-        return { author: a, body: rest.slice(end + AUTHOR_SUFFIX.length).trim() };
+        const body = rest.slice(end + AUTHOR_SUFFIX.length).trimStart()
+          .replace(/^<!-- madang-docs: [a-f0-9]{64} -->\n/, "").trim();
+        return { author: a, body };
       }
     }
   }
@@ -1342,6 +1345,7 @@ function ghToIssue(gh, comments = []) {
     : (meta.last_comment_author || null);
 
   return {
+    [DOCS_RECEIPT]: meta.docs_sync,
     id: gh.number,
     title: gh.title,
     body,
@@ -1437,6 +1441,7 @@ async function patchIssueMetaOnly(cfg, issue) {
     result: issue.result,
     seen_by: issue.seen_by,
     last_comment_author: issue.last_comment_author || null,
+    docs_sync: issue[DOCS_RECEIPT],
   };
   await ghFetch(cfg, `/issues/${issue.id}`, {
     method: "PATCH",
@@ -1459,6 +1464,7 @@ async function patchIssue(cfg, issue) {
     result: issue.result,
     seen_by: issue.seen_by,
     last_comment_author: issue.last_comment_author || null,
+    docs_sync: issue[DOCS_RECEIPT],
   };
   const payload = {
     body: encodeIssueBody(issue.body, meta),
@@ -1695,6 +1701,16 @@ export default async function handler(req, res) {
 
     // Everything below validates agent ids, so load the live roster (cached with auth state).
     await loadRoster();
+
+    if (pathname === "/api/docs-sync") {
+      return await handleDocsSync(req, res, {
+        tokens: parseAgentTokens(envTrim("MADANG_DOCS_TOKENS")),
+        tokenEquals: timingSafeStrEq,
+        sendJson, readJsonBody, getRepoConfig, ghFetch, ghToIssue,
+        decodeIssueBody, encodeIssueBody, decodeCommentBody, encodeCommentBody,
+        issueLabels, ensureLabels, patchIssueMetaOnly,
+      });
+    }
 
     // OAuth 2.1 Token Endpoint (authorization_code + PKCE S256, refresh_token, urn:madang:pairing)
     if (method === "POST" && (pathname === "/api/oauth/token" || pathname === "/oauth/token")) {
