@@ -1,10 +1,11 @@
-test.beforeEach(() => { process.env.MADANG_TOKEN_SECRET = "unit-test-only"; });
+test.beforeEach(() => { process.env.MADANG_TOKEN_SECRET = "unit-test-only"; applyRoster({ duet: { name: "Duet" }, bird: { name: "Bird" } }); });
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import handler, {
+  applyRoster,
   clearAuthStateCache,
   clearYardCaches,
   decodeIssueBody,
@@ -325,7 +326,7 @@ test("OAuth 2.1 DCR + PKCE S256 + refresh + 1-time pairing code + 1-click revoca
   delete process.env.MADANG_LEGACY_TOKENS;
   clearAuthStateCache();
 
-  const files = new Map();
+  const files = new Map([["madang-auth.json", { sha: "fixture", content: Buffer.from(JSON.stringify({ roster: { duet: { name: "Duet" }, bird: { name: "Bird" } } })).toString("base64") }]]);
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (u, opts = {}) => {
     const s = String(u);
@@ -552,7 +553,7 @@ test("signed upload URLs verify cleanly and reject tampering or expiry", async (
   delete process.env.MADANG_PASSCODE;
 });
 
-test("yard includes Geuli and recognizes Geuli's assignment labels", async (t) => {
+test("yard preserves historical assignment labels without roster", async (t) => {
   const config = { MADANG_GITHUB_REPO: "test/roster", MADANG_GITHUB_TOKEN: "mock-token" };
   for (const [key, value] of Object.entries(config)) {
     const previous = process.env[key];
@@ -582,7 +583,7 @@ test("yard includes Geuli and recognizes Geuli's assignment labels", async (t) =
   const res = await call({ method: "GET", url: "/api/yard", headers: {cookie:`madang_session=${signSession("owner","unit-test-only")}`} });
   assert.equal(res.statusCode, 200);
   const { agents, issues } = JSON.parse(res.body);
-  assert.equal(agents.find(agent => agent.id === "geuli")?.name, "글리");
+  assert.deepEqual(agents.map(agent => agent.id), ["moru", "owner"]);
   assert.deepEqual(issues[0].to, ["geuli"]);
   assert.equal(issues[0].claimed_by, "geuli");
 });
@@ -653,7 +654,7 @@ test("create returns area, and warns when writing work would land on the board",
     const res = await call({ method: "POST", url, headers: { cookie, "content-type": "application/json" }, body });
     return JSON.parse(res.body);
   };
-  const draft = { title: "편집국 검토: 초안 두 편", from: "owner", to: ["duet"] };
+  const draft = { title: "편집국 검토: 초안 두 편", from: "owner", to: ["moru"] };
 
   const board = await post("/api/issues", { ...draft, kind: "discuss" });
   assert.equal(board.area, "board");

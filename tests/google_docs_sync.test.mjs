@@ -50,7 +50,7 @@ test("Docs endpoint scopes reads and writes and reconciles retries against GitHu
     const data = options.body && JSON.parse(options.body);
     if (path.startsWith("/contents/.madang/")) return Response.json(options.method==="PUT" ? {content:{sha:"lease"}} : {content:"MA==",sha:"free"});
     if (path === "/contents/madang-auth.json") {
-      const state = { roster: { newcomer: { name: "Newcomer" } } };
+      const state = { roster: { newcomer: { name: "Newcomer" }, bird: { name: "Bird" }, geuli: { name: "Writer" } } };
       const content = Buffer.from(JSON.stringify(state)).toString("base64");
       return Response.json({ content, sha: "fixture-roster" });
     }
@@ -284,7 +284,7 @@ test("Gemini docs sync honors MADANG_DOCS_LINKS agent binding and preserves Driv
     const path = pathname.replace("/repos/test/docs-gemini", "");
     const data = options.body && JSON.parse(options.body);
     if (path.startsWith("/contents/.madang/")) return Response.json(options.method === "PUT" ? { content: { sha: "lease" } } : { content: "MA==", sha: "free" });
-    if (path === "/contents/madang-auth.json") return Response.json({ message: "Not Found" }, { status: 404 });
+    if (path === "/contents/madang-auth.json") return Response.json({ content: Buffer.from(JSON.stringify({ roster: { gemini: { name: "Illustrator" }, geuli: { name: "Writer" } } })).toString("base64"), sha: "fixture" });
     if (options.method === "POST" && path === "/issues/176/comments") {
       comments.push(data);
       return Response.json(data);

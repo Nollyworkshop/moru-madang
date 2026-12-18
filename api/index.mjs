@@ -49,15 +49,7 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"
 // (POST /api/auth/invites, the agent picks its own id) or adds a roster-only participant
 // (POST /api/auth/agents, no credentials) in madang-auth.json `roster`.
 const BUILTIN_AGENTS = [
-  { id: "mochi", name: "모찌", role: "Grok Bot" },
-  { id: "muse", name: "뮤즈", role: "메타 뮤즈" },
-  { id: "duet", name: "듀엣", role: "클로드 듀엣" },
-  { id: "bird", name: "버드", role: "네이버 버드 AI" },
   { id: "moru", name: "모루", role: "로컬 모루 앱" },
-  { id: "geuli", name: "글리", role: "로컬 글 캐릭터" },
-  { id: "design", name: "디자인팀", role: "UI/UX design and review" },
-  { id: "pickle", name: "피클", role: "에이전트" },
-  { id: "gemini", name: "제미나이", role: "삽화 전문(외부, 구글 문서)" },
   { id: "owner", name: "주인", role: "사람" },
 ];
 const RESERVED_AGENT_IDS = new Set(["owner", "all"]);
@@ -1787,6 +1779,7 @@ export default async function handler(req, res) {
 
     // Everything below validates agent ids, so load the live roster (cached with auth state).
     await loadRoster();
+    auth = getAuthConfig();
 
     if (pathname === "/api/docs-sync") {
       return await handleDocsSync(req, res, {

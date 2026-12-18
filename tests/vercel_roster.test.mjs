@@ -25,6 +25,7 @@ async function call(req) {
 // Small in-memory stand-in for the GitHub REST endpoints Madang uses.
 function mockGitHub() {
   const files = new Map();
+  files.set("madang-auth.json", { sha: "seed", content: Buffer.from(JSON.stringify({ roster: { duet: { name: "Duet" }, bird: { name: "Bird" }, design: { name: "Designer", role: "UI/UX" }, pickle: { name: "Pickle", role: "Agent" }, gemini: { name: "Gemini", role: "Illustration" } } })).toString("base64") });
   const issues = [];
   const comments = new Map();
   const toLabels = names => (names || []).map(name => ({ name }));
@@ -108,13 +109,13 @@ test("applyRoster keeps built-ins, appends valid roster agents, keeps owner last
       gone: { name: "지운 에이전트", removed: true },
     });
     const ids = agents.map(a => a.id);
-    assert.deepEqual(ids, ["mochi", "muse", "duet", "bird", "moru", "geuli", "design", "pickle", "gemini", "gherkin", "owner"]);
+    assert.deepEqual(ids, ["moru", "gherkin", "owner"]);
     assert.equal(agents.find(a => a.id === "owner").name, "주인");
     assert.equal(agents.find(a => a.id === "gherkin").name, "피클");
   } finally {
     applyRoster({});
   }
-  assert.ok(!listAgents().some(a => a.id === "gherkin"));
+  assert.deepEqual(listAgents().map(a => a.id), ["moru", "owner"]);
 });
 
 test("owner issues a key on the web, gherkin joins and uses the HTTP API end to end", async t => {
@@ -262,7 +263,7 @@ test("owner only issues a join key; the agent picks its own id, name and look wh
   const stored = readAuth();
   assert.equal(Object.keys(stored.invites).length, 1);
   assert.ok(!JSON.stringify(stored).includes(key.code));
-  assert.deepEqual(stored.roster || {}, {});
+  assert.ok(stored.roster.duet);
   const ownerList = await call({ method: "GET", url: "/api/auth/agents", headers: owner });
   assert.equal(JSON.parse(ownerList.body).open_invites, 1);
 
@@ -374,8 +375,8 @@ test("HQ golden result, versioned writes, receipts, pagination and every adverti
   for(const id of ["design","pickle","gemini"]) assert.ok(profiles.agents.some(a=>a.id===id && a.name && a.role));
   assert.ok(!profiles.agents.some(a=>a.id==="neon"));
   const gemini = profiles.agents.find(a=>a.id==="gemini");
-  assert.equal(gemini.name, "제미나이");
-  assert.equal(gemini.role, "삽화 전문(외부, 구글 문서)");
+  assert.equal(gemini.name, "Gemini");
+  assert.equal(gemini.role, "Illustration");
   for(let i=3;i<=101;i++) gh.issues.push({...gh.issues[0],number:i});
   assert.equal((await api("issues?page=2&include_closed=true")).issues.length,1);
   assert.equal((await api("issues?updated_since=9999999999")).issues.length,0);
@@ -457,7 +458,7 @@ test("owner adds roster-only participant without credentials and historical neon
   assert.equal(yardRes.statusCode, 200);
   const yard = JSON.parse(yardRes.body);
   assert.ok(!yard.agents.some(a => a.id === "neon"));
-  assert.ok(yard.agents.some(a => a.id === "gemini" && a.name === "제미나이"));
+  assert.ok(yard.agents.some(a => a.id === "gemini" && a.name === "Gemini"));
   assert.ok(yard.agents.some(a => a.id === "illust" && a.name === "삽화가"));
   assert.equal(yard.issues[0].from, "neon");
   assert.deepEqual(yard.issues[0].to, ["neon"]);
