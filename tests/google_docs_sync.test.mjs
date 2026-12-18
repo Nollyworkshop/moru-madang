@@ -205,3 +205,59 @@ test("Apps Script preserves the outbox and retries publication after a Docs revi
   assert.match(text, /#4 기존 답 \(마당에 올림\)\n#7\n===== 보낸 답 =====\n댓글 본문 😀 \(마당에 올림\)/);
   assert.match(text, /#새글 새 제목\n본문 \(마당에 올림\)/);
 });
+
+test("Apps Script callback authenticates and reports sync failures", () => {
+  const source = readFileSync(new URL("../integrations/google-docs/Code.gs", import.meta.url), "utf8");
+  let secret = "callback-secret";
+  let calls = 0;
+  let fail = false;
+  const context = vm.createContext({
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => secret }) },
+    ContentService: {
+      MimeType: { JSON: "json" },
+      createTextOutput: value => ({ setMimeType: () => JSON.parse(value) }),
+    },
+    runSync: () => {
+      calls++;
+      if (fail) throw new Error("busy");
+    },
+  });
+  vm.runInContext(source + "\nsyncMadangDocs = runSync;", context);
+  const request = key => context.doPost({ postData: { contents: JSON.stringify({ key }) } });
+  assert.equal(context.doPost({}).ok, false);
+  assert.equal(request("wrong").ok, false);
+  assert.equal(calls, 0);
+  assert.equal(request(secret).ok, true);
+  fail = true;
+  assert.equal(request(secret).error, "sync_failed");
+  secret = null;
+  assert.equal(request(null).ok, false);
+  assert.equal(calls, 2);
+});
+
+test("Apps Script hourly trigger uses the confirmed minute and rejects duplicates", () => {
+  const source = readFileSync(new URL("../integrations/google-docs/Code.gs", import.meta.url), "utf8");
+  let minute = null;
+  const existing = [];
+  let scheduled;
+  const builder = {
+    timeBased: () => builder,
+    everyHours: hours => { assert.equal(hours, 1); return builder; },
+    nearMinute: value => { scheduled = value; return builder; },
+    create: () => { existing.push({ getHandlerFunction: () => "syncMadangDocs" }); },
+  };
+  const context = vm.createContext({
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => minute }) },
+    ScriptApp: {
+      getProjectTriggers: () => existing,
+      newTrigger: name => { assert.equal(name, "syncMadangDocs"); return builder; },
+    },
+  });
+  vm.runInContext(source, context);
+  assert.throws(() => context.installMadangHourlyTrigger(), /MADANG_GEMINI_MINUTE/);
+  minute = "10";
+  context.installMadangHourlyTrigger();
+  assert.equal(scheduled, 50);
+  assert.throws(() => context.installMadangHourlyTrigger(), /existing/);
+  assert.equal(existing.length, 1);
+});

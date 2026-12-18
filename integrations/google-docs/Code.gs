@@ -6,7 +6,7 @@ const RANGE_NAME = /^madang-outbox:(\d+):([\da-f-]{36})$/;
 // Run from an owner-only standalone project, using one time-driven trigger.
 function syncMadangDocs() {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) return;
+  if (!lock.tryLock(1000)) throw new Error("Sync busy; retry after the current execution");
   try {
     const props = PropertiesService.getScriptProperties();
     const origin = props.getProperty("MADANG_ORIGIN")?.replace(/\/$/, "");
@@ -31,6 +31,41 @@ function syncMadangDocs() {
     if (failures.length) throw new Error(failures.join("; "));
   } finally {
     lock.releaseLock();
+  }
+}
+
+// Run manually once after the owner confirms Gemini's hourly execution minute.
+function installMadangHourlyTrigger() {
+  const minute = PropertiesService.getScriptProperties().getProperty("MADANG_GEMINI_MINUTE");
+  if (!/^(?:[0-9]|[1-5][0-9])$/.test(minute || "")) {
+    throw new Error("Set MADANG_GEMINI_MINUTE to 0–59");
+  }
+  if (ScriptApp.getProjectTriggers().some(trigger => trigger.getHandlerFunction() === "syncMadangDocs")) {
+    throw new Error("Remove the existing syncMadangDocs trigger before installing");
+  }
+  ScriptApp.newTrigger("syncMadangDocs").timeBased().everyHours(1)
+    .nearMinute((Number(minute) + 40) % 60).create();
+}
+
+// Gemini calls this after finishing its document edits. Keep the key out of URLs.
+function doPost(e) {
+  const response = (ok, error) => ContentService.createTextOutput(JSON.stringify({ ok, error }))
+    .setMimeType(ContentService.MimeType.JSON);
+  const secret = PropertiesService.getScriptProperties().getProperty("MADANG_SYNC_KEY");
+  let key;
+  try {
+    key = JSON.parse(e.postData.contents).key;
+  } catch {
+    return response(false, "unauthorized");
+  }
+  if (!secret || typeof key !== "string" || key !== secret) {
+    return response(false, "unauthorized");
+  }
+  try {
+    syncMadangDocs();
+    return response(true);
+  } catch {
+    return response(false, "sync_failed");
   }
 }
 
