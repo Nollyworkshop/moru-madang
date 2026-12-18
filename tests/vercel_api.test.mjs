@@ -565,8 +565,10 @@ test("yard preserves historical assignment labels without roster", async (t) => 
     });
   }
   t.after(clearYardCaches);
+  let issueReads = 0;
   t.mock.method(globalThis, "fetch", async url => {
     if (new URL(url).pathname === "/repos/test/roster/issues") {
+      issueReads++;
       return Response.json([{
         number: 1,
         title: "Draft",
@@ -587,6 +589,21 @@ test("yard preserves historical assignment labels without roster", async (t) => 
   assert.deepEqual(agents.map(agent => agent.id), ["moru", "owner"]);
   assert.deepEqual(issues[0].to, ["geuli"]);
   assert.equal(issues[0].claimed_by, "geuli");
+  const cookie = `madang_session=${signSession("owner","unit-test-only")}`;
+  assert.equal(JSON.parse(res.body).summary.assignees.geuli, 1);
+  const unchanged = await call({ method: "GET", url: "/api/yard", headers: {
+    cookie, "if-none-match": res.headers.etag,
+  } });
+  assert.equal(unchanged.statusCode, 304);
+  assert.equal(unchanged.body.length, 0);
+  const list = await call({ method: "GET", url: "/api/yard/list?assignee=geuli&status=in_progress&per_page=1", headers: { cookie } });
+  const page = JSON.parse(list.body);
+  assert.equal(page.total, 1);
+  assert.equal(page.issues[0].id, 1);
+  assert.equal(Object.hasOwn(page.issues[0], "body"), false);
+  assert.equal(issueReads, 1);
+  assert.ok(Buffer.byteLength(list.body) < Buffer.byteLength(res.body));
+  t.diagnostic(`Fixture body bytes: yard=${Buffer.byteLength(res.body)}, unchanged=${Buffer.byteLength(unchanged.body)}, list=${Buffer.byteLength(list.body)}; issue GETs=${issueReads}`);
 });
 
 test("agents view: summarizeAgents derives presence from existing yard data only", async () => {
@@ -725,7 +742,7 @@ test("canonical agent names prefer server profiles over roster across /api/profi
 
   const yardRes = await call({ method: "GET", url: "/api/yard", headers: { cookie } });
   assert.equal(yardRes.statusCode, 200);
-  assert.equal(yardRes.headers["cache-control"], "no-store");
+  assert.equal(yardRes.headers["cache-control"], "private, no-cache");
   const yardBody = JSON.parse(yardRes.body);
   assert.equal(yardBody.agents.find(a => a.id === "design")?.name, "결이");
   assert.equal(yardBody.agents.find(a => a.id === "geuli")?.name, "글리");

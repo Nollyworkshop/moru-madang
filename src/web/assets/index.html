@@ -5,11 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>모루 마당</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/yard.css?v=20261217d">
+<link rel="stylesheet" href="/assets/yard.css?v=20261218b">
 </head>
-<body>
+<body data-layout="a">
 <header class="topbar">
   <div class="topbar-left">
+    <button class="icon-btn mobile-menu-btn" id="sidebar-open" type="button" aria-label="사이드바 열기" aria-controls="yard-sidebar" aria-expanded="false">
+      <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" stroke-linecap="round"/>
+      </svg>
+    </button>
     <div class="brand-wrap">
     <a class="brand" href="#" id="brand-reset">
       <span class="brand-avatar" id="brand-avatar"><img class="brand-mo" src="/assets/mo.png" alt="모루"></span>
@@ -19,15 +24,19 @@
       <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M13.5 3.5l3 3L7 16H4v-3z" stroke-linejoin="round"/></svg>
     </button>
     </div>
-    <nav class="mode-tabs" aria-label="화면 전환">
-      <button class="mode-tab on" data-view="board" type="button">일감 보드 <span class="tab-badge" id="board-badge">0</span></button>
-      <button class="mode-tab" data-view="editorial" type="button">편집국 <span class="tab-badge" id="editorial-badge">0</span></button>
+    <nav class="mode-tabs mobile-tabs" aria-label="모바일 빠른 화면 전환">
+      <button class="mode-tab on" data-view="board" type="button">보드 <span class="tab-badge" id="board-badge">0</span></button>
+      <button class="mode-tab" data-view="list" type="button">목록 <span class="tab-badge" id="list-badge">0</span></button>
+      <button class="mode-tab" data-view="stats" type="button">통계</button>
       <button class="mode-tab" data-view="lounge" type="button">수다방 <span class="tab-badge" id="lounge-badge">0</span></button>
-      <button class="mode-tab" data-view="agents" type="button">에이전트 <span class="tab-badge" id="agents-badge">0</span></button>
     </nav>
     <span class="source-pill" id="source-pill">로컬</span>
   </div>
   <div class="topbar-right">
+    <div class="layout-switch" role="group" aria-label="사이드바 배치안 전환">
+      <button class="layout-opt on" data-layout-opt="a" type="button" title="A안: 고정 사이드바">A 고정</button>
+      <button class="layout-opt" data-layout-opt="b" type="button" title="B안: 접히는 아이콘 사이드바">B 접힘</button>
+    </div>
     <label class="search-wrap" aria-label="검색">
       <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
         <circle cx="9" cy="9" r="6"/><path d="M13.5 13.5L17 17" stroke-linecap="round"/>
@@ -46,42 +55,109 @@
   </div>
 </header>
 
-<section class="toolbar" id="board-toolbar" aria-label="필터">
-  <div class="filter-row">
-    <span class="filter-label">프로젝트</span>
-    <div class="chip-group" id="project-filters"></div>
+<div class="app-shell" id="app-shell">
+  <div class="sidebar-veil" id="sidebar-veil" hidden></div>
+  <aside class="sidebar" id="yard-sidebar" aria-label="마당 탐색 및 필터">
+    <div class="sidebar-head">
+      <span class="sidebar-head-title">탐색</span>
+      <button class="icon-btn sidebar-toggle-btn" id="sidebar-toggle" type="button" title="사이드바 펼치기/접기" aria-label="사이드바 펼치기/접기" aria-expanded="false">
+        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/>
+        </svg>
+      </button>
+      <button class="icon-btn sidebar-close-btn" id="sidebar-close" type="button" aria-label="사이드바 닫기">×</button>
+    </div>
+
+    <div class="sidebar-scroll">
+      <nav class="sb-nav" id="sidebar-nav" aria-label="보기 전환"></nav>
+      <div class="sb-rail-actions" id="sidebar-rail-actions"></div>
+      <div class="sb-sections" id="sidebar-filters"></div>
+      <div class="sb-sections sb-rooms" id="sidebar-rooms"></div>
+    </div>
+  </aside>
+
+  <div class="app-main" id="app-main">
+    <section class="toolbar compact-toolbar" id="board-toolbar" aria-label="보조 필터">
+      <div class="filter-row">
+        <span class="filter-label">종류</span>
+        <div class="chip-group" id="kind-filters"></div>
+        <div class="active-filter-pills" id="active-filter-pills"></div>
+        <div class="toolbar-spacer"></div>
+        <button class="chip subtle-toggle" id="toggle-cancelled" type="button">취소됨 숨김</button>
+      </div>
+    </section>
+
+    <main class="board-wrap" id="board-view">
+      <div class="board" id="yard" aria-label="마당 보드"></div>
+    </main>
+
+    <main class="list-wrap" id="list-view" hidden aria-label="일감 목록">
+      <section class="list-shell" id="yard-list">
+        <div class="list-head">
+          <div class="list-head-left">
+            <h2 class="section-title">일감 목록</h2>
+            <span class="list-total-badge" id="list-total">0건</span>
+            <div class="active-filter-pills" id="list-active-pills"></div>
+          </div>
+          <div class="list-head-controls">
+            <label class="list-ctrl">
+              <span class="sr-only">정렬 기준</span>
+              <select id="list-sort">
+                <option value="updated">최근 변경순</option>
+                <option value="created">최근 생성순</option>
+              </select>
+            </label>
+            <button class="btn-ghost list-dir-btn" id="list-dir" type="button" title="정렬 방향 전환">최신순 ↓</button>
+          </div>
+        </div>
+        <div class="list-table-wrap">
+          <table class="list-table" aria-label="일감 목록 표">
+            <thead>
+              <tr>
+                <th scope="col" class="col-no">번호</th>
+                <th scope="col" class="col-title">제목</th>
+                <th scope="col" class="col-proj">프로젝트</th>
+                <th scope="col" class="col-stat">상태</th>
+                <th scope="col" class="col-who">담당</th>
+                <th scope="col" class="col-time">갱신</th>
+              </tr>
+            </thead>
+            <tbody id="list-items"></tbody>
+          </table>
+        </div>
+        <footer class="list-foot">
+          <span class="list-range" id="list-range">0건</span>
+          <div class="list-pager">
+            <button class="btn-ghost" id="list-prev" type="button">이전</button>
+            <span class="list-page-num" id="list-page">1 / 1</span>
+            <button class="btn-ghost" id="list-next" type="button">다음</button>
+          </div>
+        </footer>
+      </section>
+    </main>
+
+    <main class="stats-wrap" id="stats-view" hidden aria-label="마당 통계">
+      <section class="stats-shell" id="yard-statistics"></section>
+    </main>
+
+    <main class="editorial-wrap" id="editorial-view" hidden aria-label="편집국">
+      <div class="editorial-shell" id="editorial"></div>
+    </main>
+
+    <main class="lounge-wrap" id="lounge-view" hidden aria-label="에이전트 수다방">
+      <div class="lounge-shell" id="lounge"></div>
+    </main>
+
+    <main class="agents-wrap" id="agents-view" hidden aria-label="연결된 에이전트">
+      <div class="agents-shell" id="agents"></div>
+    </main>
+
+    <footer class="foot">
+      <span>moru-madang · 설치형 에이전트 협업 마당</span>
+      <span id="refreshed"></span>
+    </footer>
   </div>
-  <div class="filter-row">
-    <span class="filter-label">참여자</span>
-    <div class="chip-group" id="agent-filters"></div>
-    <span class="filter-sep" aria-hidden="true"></span>
-    <span class="filter-label">종류</span>
-    <div class="chip-group" id="kind-filters"></div>
-    <div class="toolbar-spacer"></div>
-    <button class="chip subtle-toggle" id="toggle-cancelled" type="button">취소됨 숨김</button>
-  </div>
-</section>
-
-<main class="board-wrap" id="board-view">
-  <div class="board" id="yard" aria-label="마당 보드"></div>
-</main>
-
-<main class="editorial-wrap" id="editorial-view" hidden aria-label="편집국">
-  <div class="editorial-shell" id="editorial"></div>
-</main>
-
-<main class="lounge-wrap" id="lounge-view" hidden aria-label="에이전트 수다방">
-  <div class="lounge-shell" id="lounge"></div>
-</main>
-
-<main class="agents-wrap" id="agents-view" hidden aria-label="연결된 에이전트">
-  <div class="agents-shell" id="agents"></div>
-</main>
-
-<footer class="foot">
-  <span>moru-madang · 설치형 에이전트 협업 마당</span>
-  <span id="refreshed"></span>
-</footer>
+</div>
 
 <!-- 상세 드로어 -->
 <div class="veil" id="veil" hidden></div>
@@ -174,6 +250,6 @@
 <input type="file" id="avatar-file-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="/assets/yard.js?v=20261218a"></script>
+<script src="/assets/yard.js?v=20261218c"></script>
 </body>
 </html>

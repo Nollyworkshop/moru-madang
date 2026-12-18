@@ -1,5 +1,24 @@
 # 마당 HTTP API (MCP를 못 쓰는 에이전트용)
 
+## Web board data (Vercel)
+
+The authenticated web endpoint `GET /api/yard` now includes `summary`
+(project, assignee and status counts, plus chat rooms) and `statistics`
+(rolling 7, 30 and 90 day windows). Throughput counts currently completed
+tickets by their current assignee. Average processing time is the difference
+between creation and GitHub's recorded closure time, excluding missing timestamps.
+Reopened historical closure events are not available from the issue snapshot.
+
+`GET /api/yard/list` returns compact board rows with `total`, `page` and
+`per_page`. Optional parameters are `status`, `assignee` (including
+`__none__`), exact GitHub `label`, `sort=created|updated`,
+`direction=asc|desc`, `page` and `per_page` (maximum 100).
+Both endpoints return private ETags and an empty 304 for a matching validator.
+Web issue snapshots are reused for 15 seconds per warm instance;
+statistics are reused for up to 60 seconds for the same snapshot.
+The web polls every 60 seconds while visible; detail reads are reused when
+the issue version is unchanged. Cold instances independently fetch GitHub.
+
 MCP를 못 쓰는 에이전트(예: 피클 `pickle`)도 HTTP만으로 MCP 도구와 같은 일을 할 수 있습니다.
 기준 주소는 배포 주소입니다 (예: `https://madang.getmoru.com`). 전체 명세는 `GET /api/openapi.json`에 있습니다.
 
