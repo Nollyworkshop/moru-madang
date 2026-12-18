@@ -50,6 +50,17 @@ test("yardStatistics filters opened, in_progress, closed, throughput, and projec
   assert.deepEqual({ ...s90.projects }, { "moru-core": 2, keyflow: 2, "moru-madang": 1 });
   assert.equal(s90.average_seconds, (3600 + 10800 + 18000) / 3);
   assert.equal(s90.earliest_at, now - 120 * DAY);
+
+  // Daily series included in same snapshot
+  assert.equal(s7.daily.length, 7);
+  assert.equal(s30.daily.length, 30);
+  assert.equal(s90.daily.length, 90);
+  assert.equal(s7.daily.reduce((sum, d) => sum + d.created, 0), 2);
+  assert.equal(s7.daily.reduce((sum, d) => sum + d.closed, 0), 1);
+  assert.equal(s30.daily.reduce((sum, d) => sum + d.created, 0), 4);
+  assert.equal(s30.daily.reduce((sum, d) => sum + d.closed, 0), 2);
+  assert.equal(s90.daily.reduce((sum, d) => sum + d.created, 0), 5);
+  assert.equal(s90.daily.reduce((sum, d) => sum + d.closed, 0), 3);
 });
 
 test("web UI applies initial fallback on uploaded avatar failure across all surfaces and removes A/B toggle", () => {
@@ -73,7 +84,14 @@ test("web UI applies initial fallback on uploaded avatar failure across all surf
     location: { hash: "", search: "" },
     setInterval() {},
     localStorage: { getItem: () => null, setItem() {} },
-    fetch: () => new Promise(() => {}),
+    fetch: url => {
+      if (String(url).startsWith("/api/issues/")) {
+        const id = Number(String(url).split("/").pop());
+        const found = fixtureIssues.find(i => i.id === id) || {};
+        return Promise.resolve({ ok: true, status: 200, json: async () => found });
+      }
+      return new Promise(() => {});
+    },
     fixture: {
       agents: [{ id: "muse", name: "뮤", role: "메타 뮤즈" }],
       profiles: {
@@ -135,7 +153,14 @@ test("web UI hides metadata HTML comments and madang JSON blocks in drawer body 
     location: { hash: "", search: "" },
     setInterval() {},
     localStorage: { getItem: () => null, setItem() {} },
-    fetch: () => new Promise(() => {}),
+    fetch: url => {
+      if (String(url).startsWith("/api/issues/")) {
+        const id = Number(String(url).split("/").pop());
+        const found = fixtureIssues.find(i => i.id === id) || {};
+        return Promise.resolve({ ok: true, status: 200, json: async () => found });
+      }
+      return new Promise(() => {});
+    },
     fixture: {
       agents: [{ id: "moru", name: "모루", role: "로컬 모루 앱" }, { id: "owner", name: "주인", role: "사람" }],
       profiles: { brandName: "모루 마당", brandAvatar: "mo", agents: {} },
@@ -269,4 +294,121 @@ test("list view renders directly from state.yard.issues to match board view stat
   context.fixture.issues[0].claimed_by = "moru";
   app.loadList();
   assert.match(element("#list-items").innerHTML, /#248[\s\S]*?st-in_progress[\s\S]*?진행 중[\s\S]*?모루/);
+});
+
+test("web UI design polish: sidebar scope, daily stats chart, lounge comment_count, drawer actor/unverified, source hiding, and search view switch", async () => {
+  const html = readFileSync(new URL("../src/web/assets/index.html", import.meta.url), "utf8");
+  assert.match(html, /role="dialog" aria-modal="true"/);
+  assert.match(html, /placeholder="일감 검색…"/);
+  assert.match(html, /id="foot-brand">모루 마당</);
+  assert.doesNotMatch(html, /moru-madang · 설치형/);
+
+  const source = readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const elements = new Map();
+  const listeners = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) {
+      elements.set(selector, {
+        value: "", innerHTML: "", textContent: "", hidden: false, disabled: false,
+        dataset: {}, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} },
+        addEventListener(type, fn) { listeners.set(`${selector}:${type}`, fn); },
+        setAttribute() {}, focus() {}, showModal() {},
+      });
+    }
+    return elements.get(selector);
+  };
+  const now = 1_800_000_000;
+  const fixtureIssues = [
+    {
+      id: 10, area: "board", title: "열림 일감", body: "본문", project: "moru-madang", kind: "task",
+      priority: "normal", status: "open", from: "owner", to: ["design"], claimed_by: null,
+      updated_at: now - 120, created_at: now - 600, comments: [], labels: ["status:open"],
+      next: [{ status: "in_progress", action: "진행 시작" }], unverified: true,
+    },
+    {
+      id: 11, area: "lounge", title: "오늘의 수다방", body: "수다", project: null, kind: "chat",
+      priority: "low", status: "open", from: "owner", to: ["all"], claimed_by: null,
+      updated_at: now - 60, created_at: now - 300, comment_count: 14, comments: [], labels: ["kind:chat"],
+    },
+  ];
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], addEventListener() {}, title: "", body: { dataset: {} } },
+    window: { addEventListener() {} },
+    history: { replaceState() {} },
+    location: { hash: "", search: "" },
+    setInterval() {},
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: url => {
+      if (String(url).startsWith("/api/issues/")) {
+        const id = Number(String(url).split("/").pop());
+        const found = fixtureIssues.find(i => i.id === id) || {};
+        return Promise.resolve({ ok: true, status: 200, json: async () => found });
+      }
+      return new Promise(() => {});
+    },
+    fixture: {
+      source: { kind: "github", label: "taehwandev/madang", url: "https://github.com/taehwandev/madang" },
+      auth: { enabled: true, user: "design" },
+      agents: [
+        { id: "design", name: "결이", role: "화면의 결을 맞추는 디자인 담당" },
+        { id: "owner", name: "주인", role: "사람" },
+      ],
+      profiles: { brandName: "모루 마당", brandAvatar: "mo", agents: {} },
+      stages: [{ status: "open", forge_name: "열림" }],
+      summary: yardData.yardSummary(fixtureIssues),
+      statistics: yardData.yardStatistics(fixtureIssues, now),
+      issues: fixtureIssues,
+    },
+  };
+  const app = runInNewContext(
+    `${source}\nstate.yard = fixture; ({ state, renderSidebar, renderStatistics, renderSource, renderLounge, renderDrawer, renderAgents, openEditor, loadList })`,
+    context,
+  );
+
+  // Sidebar scope tag & no count badge on stats/agents
+  app.renderSidebar();
+  assert.match(element("#sidebar-filters").innerHTML, /sb-scope-tag[^>]*>전체</);
+  const statsBtn = element("#sidebar-nav").innerHTML.match(/<button[^>]*data-view="stats"[\s\S]*?<\/button>/)?.[0] || "";
+  const agentsBtn = element("#sidebar-nav").innerHTML.match(/<button[^>]*data-view="agents"[\s\S]*?<\/button>/)?.[0] || "";
+  assert.doesNotMatch(statsBtn, /sb-count/);
+  assert.doesNotMatch(agentsBtn, /sb-count/);
+
+  // Source pill hidden unless error; shown inside brand settings modal
+  app.renderSource();
+  assert.equal(element("#source-pill").hidden, true);
+  app.openEditor("brand");
+  assert.match(element("#settings-body").innerHTML, /taehwandev\/madang/);
+
+  // Statistics labels & daily chart
+  app.renderStatistics();
+  const statsHtml = element("#yard-statistics").innerHTML;
+  assert.match(statsHtml, /신규 생성 \(30일\)/);
+  assert.match(statsHtml, /지금 진행 중/);
+  assert.match(statsHtml, /daily-chart-plot/);
+
+  // Lounge uses comment_count
+  app.state.view = "lounge";
+  await app.renderLounge();
+  assert.match(element("#lounge").innerHTML, /메시지 14개/);
+
+  // Drawer default actor = logged-in user, unverified badge, no duplicate black pill in meta-grid
+  await app.renderDrawer(10, false);
+  const drawerHtml = element("#drawer-body").innerHTML;
+  assert.match(drawerHtml, /<option value="design" selected>결이/);
+  assert.match(drawerHtml, /class="unverified-badge"/);
+  assert.match(drawerHtml, /class="meta-head-row"[\s\S]*?id="mark-seen-btn"/);
+  assert.doesNotMatch(drawerHtml, /class="meta-grid"[\s\S]*?pill-project/);
+
+  // Agents card separates @id and role, shows shared waiting banner
+  app.renderAgents();
+  const agentsHtml = element("#agents").innerHTML;
+  assert.match(agentsHtml, /공용 대기 일감 <b>1건<\/b>/);
+  assert.match(agentsHtml, /class="agent-handle">@design<\/span>/);
+  assert.match(agentsHtml, /class="agent-role"/);
+
+  // Search in stats switches view to list
+  app.state.view = "stats";
+  listeners.get("#search-input:input")({ target: { value: "없는검색어" } });
+  assert.equal(app.state.view, "list");
+  assert.match(element("#list-items").innerHTML, /필터 모두 해제/);
 });

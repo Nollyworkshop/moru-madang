@@ -611,7 +611,7 @@ test("agents view: summarizeAgents derives presence from existing yard data only
   const src = fs.readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
   const m = src.match(/\/\/ @agents-core-begin([\s\S]*?)\/\/ @agents-core-end/);
   assert.ok(m, "agents core block present");
-  const summarizeAgents = new Function(`${m[1]}; return summarizeAgents;`)();
+  const { summarizeAgents, countSharedWaiting } = new Function(`${m[1]}; return { summarizeAgents, countSharedWaiting };`)();
   const now = 1_000_000;
   const yard = {
     agents: [
@@ -624,6 +624,7 @@ test("agents view: summarizeAgents derives presence from existing yard data only
     issues: [
       { status: "in_progress", from: "owner", to: ["mochi"], claimed_by: "mochi", created_at: now - 99999, updated_at: now - 60, comments: [] },
       { status: "open", from: "owner", to: ["all"], claimed_by: null, created_at: now - 50000, updated_at: now - 50000, comments: [{ author: "duet", created_at: now - 7200 }] },
+      { status: "open", from: "owner", to: ["duet"], claimed_by: null, created_at: now - 40000, updated_at: now - 40000, comments: [] },
       { status: "closed", from: "duet", to: ["owner"], claimed_by: null, created_at: now - 500000, updated_at: now - 400000, comments: [] },
     ],
   };
@@ -633,6 +634,8 @@ test("agents view: summarizeAgents derives presence from existing yard data only
   assert.equal(rows.mochi.working, 1);
   assert.equal(rows.duet.presence, "recent");
   assert.equal(rows.duet.waiting, 1);
+  assert.equal(rows.bird.waiting, 0);
+  assert.equal(countSharedWaiting(yard), 1);
   assert.equal(rows.bird.presence, "none");
   assert.equal(rows.bird.last, 0);
   assert.equal(rows.owner.human, true);
@@ -810,8 +813,10 @@ test("web UI resolves names from server profiles first, ignoring stale localStor
   assert.equal(app.agentInfo("pickle").name, "pickle");
 
   app.renderAuth();
-  assert.match(element("#logout-btn").innerHTML, /결이 · /);
-  assert.doesNotMatch(element("#logout-btn").innerHTML, /design · /);
+  assert.equal(element("#profile-name").textContent, "결이");
+  assert.doesNotMatch(element("#profile-name").textContent, /design/);
+  assert.match(element("#sidebar-foot").innerHTML, /결이/);
+  assert.match(element("#sidebar-foot").innerHTML, /로그아웃/);
 
   app.openLeave();
   assert.match(element("#leave-from").innerHTML, /결이 \(화면의 결을 맞추는 디자인 담당\)/);

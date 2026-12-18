@@ -69,7 +69,7 @@ const state = {
 const $ = (s, el = document) => el.querySelector(s);
 
 const AUTHOR_KEY = "madang_author_v1";
-const AUTHOR_SELECTORS = ["#leave-from", "#note-author", "#lounge-author"];
+const AUTHOR_SELECTORS = ["#leave-from", "#note-author", "#lounge-author", "#move-actor"];
 const rememberedAuthors = new Map();
 
 function authorStorageKey() {
@@ -406,12 +406,25 @@ if (typeof document !== "undefined" && document.addEventListener) {
   }, true);
 }
 
+const UI_ICONS = {
+  close: `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke-linecap="round"/></svg>`,
+  closeSm: `<svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9" stroke-linecap="round"/></svg>`,
+  image: `<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8.5" r="1.2"/><path d="M4.5 14l3.5-3.5 2.5 2.5 2-2 3 3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  camera: `<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 7.5A1.5 1.5 0 0 1 5.5 6H7l1.2-1.8h3.6L13 6h1.5A1.5 1.5 0 0 1 16 7.5v7A1.5 1.5 0 0 1 14.5 16h-9A1.5 1.5 0 0 1 4 14.5z" stroke-linejoin="round"/><circle cx="10" cy="11" r="2.6"/></svg>`,
+  chat: `<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v6a1.5 1.5 0 0 1-1.5 1.5H9l-3.5 3v-3h0A1.5 1.5 0 0 1 4 11.5z" stroke-linejoin="round"/></svg>`,
+  key: `<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="7.5" cy="10" r="3"/><path d="M10.5 10H17m-2.5 0v2.5M12.5 10v2" stroke-linecap="round"/></svg>`,
+  ban: `<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M5.5 5.5l9 9" stroke-linecap="round"/></svg>`,
+  alert: `<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3.5l7 12.5H3z" stroke-linejoin="round"/><path d="M10 8.2v3.5M10 14h.01" stroke-linecap="round"/></svg>`,
+};
+
 function renderBrand() {
   const ep = effectivePrefs();
   const name = ep.brandName || "모루 마당";
   const initial = (name || "마").slice(0, 1);
   const elName = $("#brand-name");
   if (elName) elName.textContent = name;
+  const footBrand = $("#foot-brand");
+  if (footBrand) footBrand.textContent = name;
   document.title = name;
   const elAva = $("#brand-avatar");
   if (elAva) {
@@ -479,6 +492,13 @@ function when(secs) {
   return new Date(secs * 1000).toLocaleString("ko-KR", {
     year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   });
+}
+
+function _whenShort(secs) {
+  if (!secs) return "-";
+  const d = new Date(secs * 1000);
+  const pad = n => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function isOverdue(issue) {
@@ -645,6 +665,45 @@ const SB_ICONS = {
   room: `<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 7h10M5 13h10M8 4l-1.2 12M13.2 4L12 16" stroke-linecap="round"/></svg>`,
 };
 
+function _renderSidebarFilters(summary, allBoard) {
+  const statusOrder = ["open", "in_progress", "closed", "cancelled"];
+  const statusItems = statusOrder
+    .filter(st => summary.statuses[st] !== undefined || st !== "cancelled")
+    .map(st => `<button class="sb-item ${state.status === st ? "on" : ""}" data-status-filter="${esc(st)}" type="button">
+      <span class="sb-item-left"><span class="status-dot st-${esc(st)}"></span><span class="sb-item-text">${esc(STAGE_LABELS[st] || st)}</span></span>
+      <span class="sb-count">${summary.statuses[st] || 0}</span>
+    </button>`).join("");
+
+  const projectEntries = Object.entries(summary.projects || {})
+    .sort((a, b) => (a[0] === "__none__" ? 1 : b[0] === "__none__" ? -1 : b[1] - a[1] || a[0].localeCompare(b[0])));
+  const totalIssues = Object.values(summary.projects || {}).reduce((s, n) => s + n, 0) || allBoard.length;
+  const projectItems = [
+    `<button class="sb-item ${!state.project ? "on" : ""}" data-project="" type="button"><span class="sb-item-left"><span class="sb-item-text">전체</span></span><span class="sb-count">${totalIssues}</span></button>`,
+    ...projectEntries.map(([key, cnt]) => `<button class="sb-item ${state.project === key ? "on" : ""}" data-project="${esc(key)}" type="button"><span class="sb-item-left"><span class="sb-item-text">${esc(key === "__none__" ? "미지정" : key)}</span></span><span class="sb-count">${cnt}</span></button>`),
+  ].join("");
+
+  const assigneeEntries = Object.entries(summary.assignees || {})
+    .sort((a, b) => (a[0] === "__none__" ? 1 : b[0] === "__none__" ? -1 : b[1] - a[1] || a[0].localeCompare(b[0])));
+  const assigneeItems = [
+    `<button class="sb-item ${!state.agent ? "on" : ""}" data-agent="" type="button"><span class="sb-item-left"><span class="sb-item-text">전체</span></span><span class="sb-count">${totalIssues}</span></button>`,
+    ...assigneeEntries.map(([key, cnt]) => {
+      if (key === "__none__") {
+        return `<button class="sb-item ${state.agent === "__none__" ? "on" : ""}" data-agent="__none__" type="button"><span class="sb-item-left"><span class="ava-initial ava-none">–</span><span class="sb-item-text">미지정</span></span><span class="sb-count">${cnt}</span></button>`;
+      }
+      const a = agentInfo(key);
+      return `<button class="sb-item ${state.agent === key ? "on" : ""}" data-agent="${esc(key)}" type="button"><span class="sb-item-left">${agentIconSmall(a)}<span class="sb-item-text">${esc(a.name)}</span></span><span class="sb-count">${cnt}</span></button>`;
+    }),
+  ].join("");
+
+  const filtersEl = $("#sidebar-filters");
+  if (!filtersEl) return;
+  const scope = `<span class="sb-scope-tag" title="편집국·수다방 포함 전체 기준">전체</span>`;
+  filtersEl.innerHTML = `
+    <div class="sb-group"><div class="sb-group-head"><span class="sb-group-title">상태 ${scope}</span>${state.status ? `<button class="sb-clear" data-status-filter="" type="button">해제</button>` : ""}</div><div class="sb-list">${statusItems}</div></div>
+    <div class="sb-group"><div class="sb-group-head"><span class="sb-group-title">프로젝트 ${scope}</span>${state.project ? `<button class="sb-clear" data-project="" type="button">해제</button>` : ""}</div><div class="sb-list">${projectItems}</div></div>
+    <div class="sb-group"><div class="sb-group-head"><span class="sb-group-title">담당자 ${scope}</span>${state.agent ? `<button class="sb-clear" data-agent="" type="button">해제</button>` : ""}</div><div class="sb-list">${assigneeItems}</div></div>`;
+}
+
 function renderSidebar() {
   const navEl = $("#sidebar-nav");
   if (!navEl) return;
@@ -654,131 +713,51 @@ function renderSidebar() {
   const activeEditorial = editorialIssues().filter(i => i.status !== "closed").length;
   const rooms = summary.rooms && summary.rooms.length ? summary.rooms : chatRooms();
   const liveAgents = summarizeAgents(state.yard).filter(r => r.presence === "live").length;
-  const statsList = state.yard.statistics || [];
-  const stat30 = statsList.find(s => s.days === 30) || statsList[0];
 
   const navItems = [
     { id: "board", label: "보드", count: activeBoard },
     { id: "list", label: "목록", count: allBoard.length },
-    { id: "stats", label: "통계", count: stat30 ? stat30.closed : 0 },
+    { id: "stats", label: "통계", count: null },
     { id: "editorial", label: "편집국", count: activeEditorial },
     { id: "lounge", label: "수다방", count: rooms.length },
-    { id: "agents", label: "에이전트", count: liveAgents },
+    { id: "agents", label: "에이전트", count: null, liveDot: liveAgents > 0, liveCount: liveAgents },
   ];
 
-  navEl.innerHTML = navItems.map(item => `
-    <button class="sb-nav-item ${state.view === item.id ? "on" : ""}" data-view="${item.id}" type="button" title="${esc(item.label)} (${item.count})">
-      <span class="sb-icon">${SB_ICONS[item.id]}</span>
-      <span class="sb-label">${esc(item.label)}</span>
-      <span class="sb-count">${item.count}</span>
-    </button>
-  `).join("");
+  navEl.innerHTML = navItems.map(item => {
+    const rightBadge = item.count !== null
+      ? `<span class="sb-count">${item.count}</span>`
+      : (item.liveDot ? `<span class="sb-live-dot" title="활동 중 ${item.liveCount}명" aria-label="활동 중 ${item.liveCount}명"></span>` : "");
+    const titleAttr = item.count !== null ? `${item.label} (${item.count})` : item.label;
+    return `<button class="sb-nav-item ${state.view === item.id ? "on" : ""}" data-view="${item.id}" type="button" title="${esc(titleAttr)}"><span class="sb-icon">${SB_ICONS[item.id]}</span><span class="sb-label">${esc(item.label)}</span>${rightBadge}</button>`;
+  }).join("");
 
-  const statusOrder = ["open", "in_progress", "closed", "cancelled"];
-  const statusItems = statusOrder
-    .filter(st => summary.statuses[st] !== undefined || st !== "cancelled")
-    .map(st => {
-      const cnt = summary.statuses[st] || 0;
-      const active = state.status === st;
-      return `<button class="sb-item ${active ? "on" : ""}" data-status-filter="${esc(st)}" type="button">
-        <span class="sb-item-left"><span class="status-dot st-${esc(st)}"></span><span class="sb-item-text">${esc(STAGE_LABELS[st] || st)}</span></span>
-        <span class="sb-count">${cnt}</span>
-      </button>`;
-    }).join("");
-
-  const projectEntries = Object.entries(summary.projects || {})
-    .sort((a, b) => (a[0] === "__none__" ? 1 : b[0] === "__none__" ? -1 : b[1] - a[1] || a[0].localeCompare(b[0])));
-  const totalIssues = Object.values(summary.projects || {}).reduce((s, n) => s + n, 0) || allBoard.length;
-  const projectItems = [
-    `<button class="sb-item ${!state.project ? "on" : ""}" data-project="" type="button">
-      <span class="sb-item-left"><span class="sb-item-text">전체</span></span>
-      <span class="sb-count">${totalIssues}</span>
-    </button>`,
-    ...projectEntries.map(([key, cnt]) => {
-      const label = key === "__none__" ? "미지정" : key;
-      return `<button class="sb-item ${state.project === key ? "on" : ""}" data-project="${esc(key)}" type="button">
-        <span class="sb-item-left"><span class="sb-item-text">${esc(label)}</span></span>
-        <span class="sb-count">${cnt}</span>
-      </button>`;
-    }),
-  ].join("");
-
-  const assigneeEntries = Object.entries(summary.assignees || {})
-    .sort((a, b) => (a[0] === "__none__" ? 1 : b[0] === "__none__" ? -1 : b[1] - a[1] || a[0].localeCompare(b[0])));
-  const assigneeItems = [
-    `<button class="sb-item ${!state.agent ? "on" : ""}" data-agent="" type="button">
-      <span class="sb-item-left"><span class="sb-item-text">전체</span></span>
-      <span class="sb-count">${totalIssues}</span>
-    </button>`,
-    ...assigneeEntries.map(([key, cnt]) => {
-      if (key === "__none__") {
-        return `<button class="sb-item ${state.agent === "__none__" ? "on" : ""}" data-agent="__none__" type="button">
-          <span class="sb-item-left"><span class="ava-initial ava-none">–</span><span class="sb-item-text">미지정</span></span>
-          <span class="sb-count">${cnt}</span>
-        </button>`;
-      }
-      const a = agentInfo(key);
-      return `<button class="sb-item ${state.agent === key ? "on" : ""}" data-agent="${esc(key)}" type="button">
-        <span class="sb-item-left">${agentIconSmall(a)}<span class="sb-item-text">${esc(a.name)}</span></span>
-        <span class="sb-count">${cnt}</span>
-      </button>`;
-    }),
-  ].join("");
-
-  const filtersEl = $("#sidebar-filters");
-  if (filtersEl) {
-    filtersEl.innerHTML = `
-      <div class="sb-group">
-        <div class="sb-group-head">
-          <span>상태</span>
-          ${state.status ? `<button class="sb-clear" data-status-filter="" type="button">해제</button>` : ""}
-        </div>
-        <div class="sb-list">${statusItems}</div>
-      </div>
-      <div class="sb-group">
-        <div class="sb-group-head">
-          <span>프로젝트</span>
-          ${state.project ? `<button class="sb-clear" data-project="" type="button">해제</button>` : ""}
-        </div>
-        <div class="sb-list">${projectItems}</div>
-      </div>
-      <div class="sb-group">
-        <div class="sb-group-head">
-          <span>담당자</span>
-          ${state.agent ? `<button class="sb-clear" data-agent="" type="button">해제</button>` : ""}
-        </div>
-        <div class="sb-list">${assigneeItems}</div>
-      </div>
-    `;
-  }
+  _renderSidebarFilters(summary, allBoard);
 
   const roomsEl = $("#sidebar-rooms");
   if (roomsEl) {
     roomsEl.innerHTML = `
       <div class="sb-group">
-        <div class="sb-group-head">
-          <span>채팅방</span>
-          <span class="sb-head-count">${rooms.length}</span>
-        </div>
+        <div class="sb-group-head"><span>채팅방</span><span class="sb-head-count">${rooms.length}</span></div>
         <div class="sb-list">
           ${rooms.length
-            ? rooms.map(r => `<button class="sb-item ${state.view === "lounge" && state.loungeId === r.id ? "on" : ""}" data-sidebar-room="${r.id}" type="button">
-                <span class="sb-item-left"><span class="sb-room-hash">${SB_ICONS.room}</span><span class="sb-item-text">${esc(r.title)}</span></span>
-              </button>`).join("")
+            ? rooms.map(r => `<button class="sb-item ${state.view === "lounge" && state.loungeId === r.id ? "on" : ""}" data-sidebar-room="${r.id}" type="button"><span class="sb-item-left"><span class="sb-room-hash">${SB_ICONS.room}</span><span class="sb-item-text">${esc(r.title)}</span></span></button>`).join("")
             : `<p class="sb-empty">열린 채팅방 없음</p>`}
         </div>
-      </div>
-    `;
+      </div>`;
   }
+}
+
+function _hasActiveFilters() {
+  return Boolean(state.status || state.project || state.agent || state.kind || state.query);
 }
 
 function activeFilterPillsHtml() {
   const pills = [];
-  if (state.status) pills.push(`<button class="active-pill" data-status-filter="" type="button">상태: ${esc(STAGE_LABELS[state.status] || state.status)} <span aria-hidden="true">×</span></button>`);
-  if (state.project) pills.push(`<button class="active-pill" data-project="" type="button">프로젝트: ${esc(state.project === "__none__" ? "미지정" : state.project)} <span aria-hidden="true">×</span></button>`);
+  if (state.status) pills.push(`<button class="active-pill" data-status-filter="" type="button">상태: ${esc(STAGE_LABELS[state.status] || state.status)} ${UI_ICONS.closeSm}</button>`);
+  if (state.project) pills.push(`<button class="active-pill" data-project="" type="button">프로젝트: ${esc(state.project === "__none__" ? "미지정" : state.project)} ${UI_ICONS.closeSm}</button>`);
   if (state.agent) {
     const label = state.agent === "__none__" ? "미지정" : agentInfo(state.agent).name;
-    pills.push(`<button class="active-pill" data-agent="" type="button">담당: ${esc(label)} <span aria-hidden="true">×</span></button>`);
+    pills.push(`<button class="active-pill" data-agent="" type="button">담당: ${esc(label)} ${UI_ICONS.closeSm}</button>`);
   }
   if (pills.length > 1) {
     pills.push(`<button class="active-pill active-pill-reset" id="clear-all-filters" type="button">모두 해제</button>`);
@@ -838,7 +817,7 @@ function loadList() {
   if (tbody) {
     tbody.innerHTML = pageRows.length
       ? pageRows.map(renderListRow).join("")
-      : `<tr><td colspan="6" class="list-empty">조건에 맞는 일감이 없습니다.</td></tr>`;
+      : `<tr><td colspan="6" class="list-empty"><div class="empty-state"><p>조건에 맞는 일감이 없습니다.</p>${_hasActiveFilters() ? `<button class="btn-ghost empty-reset-btn" data-reset-all-filters="1" type="button">필터 모두 해제</button>` : ""}</div></td></tr>`;
   }
   const totalEl = $("#list-total");
   if (totalEl) totalEl.textContent = `${total}건`;
@@ -860,31 +839,44 @@ function formatDuration(secs) {
   return `${(hours / 24).toFixed(1).replace(/\.0$/, "")}일`;
 }
 
-function renderStatsTrend(statsList, active, inProgressNow, maxTrend) {
-  return statsList.map(s => {
-    const prog = typeof s.in_progress === "number" ? s.in_progress : inProgressNow;
-    return `
-      <button class="trend-row ${s.days === active.days ? "is-selected" : ""}" data-stats-days="${s.days}" type="button">
-        <div class="trend-label">최근 ${s.days}일</div>
-        <div class="trend-bars">
-          <div class="mini-bar-row">
-            <span class="mini-bar-tag">열림</span>
-            <div class="mini-bar-track"><div class="mini-bar-fill fill-open" style="width:${Math.round((s.opened / maxTrend) * 100)}%"></div></div>
-            <span class="mini-bar-num">${s.opened}</span>
-          </div>
-          <div class="mini-bar-row">
-            <span class="mini-bar-tag">진행</span>
-            <div class="mini-bar-track"><div class="mini-bar-fill fill-prog" style="width:${Math.round((prog / maxTrend) * 100)}%"></div></div>
-            <span class="mini-bar-num">${prog}</span>
-          </div>
-          <div class="mini-bar-row">
-            <span class="mini-bar-tag">닫힘</span>
-            <div class="mini-bar-track"><div class="mini-bar-fill fill-closed" style="width:${Math.round((s.closed / maxTrend) * 100)}%"></div></div>
-            <span class="mini-bar-num">${s.closed}</span>
-          </div>
-        </div>
-      </button>`;
+function _renderDailyChart(daily, days) {
+  let rows = Array.isArray(daily) && daily.length ? daily : null;
+  if (!rows) {
+    const endDay = Math.floor(Math.floor(Date.now() / 1000) / 86400) * 86400;
+    const keys = [];
+    const buckets = Object.create(null);
+    for (let i = days - 1; i >= 0; i--) {
+      const k = new Date((endDay - i * 86400) * 1000).toISOString().slice(0, 10);
+      keys.push(k);
+      buckets[k] = { date: k, created: 0, closed: 0 };
+    }
+    for (const item of (state.yard?.issues || [])) {
+      if (item.kind === "chat") continue;
+      const c = item.created_at ? new Date(item.created_at * 1000).toISOString().slice(0, 10) : "";
+      if (buckets[c]) buckets[c].created += 1;
+      if (item.status === "closed") {
+        const clTs = item.closed_at || item.updated_at;
+        const cl = clTs ? new Date(clTs * 1000).toISOString().slice(0, 10) : "";
+        if (buckets[cl]) buckets[cl].closed += 1;
+      }
+    }
+    rows = keys.map(k => buckets[k]);
+  }
+  const maxVal = Math.max(1, ...rows.flatMap(d => [d.created || 0, d.closed || 0]));
+  const totalCreated = rows.reduce((s, d) => s + (d.created || 0), 0);
+  const totalClosed = rows.reduce((s, d) => s + (d.closed || 0), 0);
+  const step = days <= 7 ? 1 : days <= 30 ? 5 : 15;
+  const cols = rows.map((d, idx) => {
+    const c = d.created || 0;
+    const cl = d.closed || 0;
+    const cPct = c > 0 ? Math.max(6, Math.round((c / maxVal) * 100)) : 0;
+    const clPct = cl > 0 ? Math.max(6, Math.round((cl / maxVal) * 100)) : 0;
+    const showLabel = idx === 0 || idx === rows.length - 1 || (idx % step === 0 && rows.length - 1 - idx >= Math.ceil(step / 2));
+    const shortDate = String(d.date || "").slice(5).replace("-", ".");
+    const tip = `${d.date} · 생성 ${c}건 · 완료 ${cl}건`;
+    return `<div class="daily-col" title="${esc(tip)}" aria-label="${esc(tip)}"><div class="daily-bars"><span class="daily-bar fill-open" style="height:${cPct}%"></span><span class="daily-bar fill-closed" style="height:${clPct}%"></span></div><span class="daily-axis-label">${showLabel ? esc(shortDate) : ""}</span></div>`;
   }).join("");
+  return `<div class="daily-chart is-days-${days}"><div class="daily-chart-meta"><span>최대 ${maxVal}건/일</span><span>기간 합계 · 생성 ${totalCreated}건 · 완료 ${totalClosed}건</span></div><div class="daily-chart-plot" style="--daily-cols:${rows.length}">${cols}</div></div>`;
 }
 
 function renderStatsThroughput(entries, maxThroughput) {
@@ -912,11 +904,6 @@ function renderStatistics() {
   const inProgressNow = summary.statuses.in_progress || 0;
   const activeInProgress = typeof active.in_progress === "number" ? active.in_progress : inProgressNow;
   const openNow = summary.statuses.open || 0;
-  const maxTrend = Math.max(1, ...statsList.flatMap(s => [
-    s.opened || 0,
-    typeof s.in_progress === "number" ? s.in_progress : inProgressNow,
-    s.closed || 0,
-  ]));
   const throughputEntries = Object.entries(active.throughput || {})
     .sort((a, b) => (a[0] === "__none__" ? 1 : b[0] === "__none__" ? -1 : b[1] - a[1]));
   const maxThroughput = Math.max(1, ...throughputEntries.map(([, n]) => n));
@@ -939,25 +926,25 @@ function renderStatistics() {
     <div class="stats-head">
       <div>
         <h2 class="section-title">마당 통계</h2>
-        <p class="stats-sub">최근 ${active.days}일 기준 · GitHub 이슈 스냅샷 집계${esc(historyNote)}</p>
+        <p class="stats-sub">최근 ${active.days}일 기준 · 스냅샷 일별 집계${esc(historyNote)}</p>
       </div>
       <div class="stats-period-tabs" role="tablist" aria-label="통계 기간">
         ${statsList.map(s => `<button class="period-tab ${s.days === active.days ? "on" : ""}" data-stats-days="${s.days}" type="button" role="tab" aria-selected="${s.days === active.days}">${s.days}일</button>`).join("")}
       </div>
     </div>
     <div class="kpi-grid">
-      <article class="kpi-card"><span class="kpi-label">신규 열림 (${active.days}일)</span><strong class="kpi-value">${active.opened}</strong><span class="kpi-meta">현재 대기 ${openNow}건</span></article>
-      <article class="kpi-card"><span class="kpi-label">진행 중 (${active.days}일)</span><strong class="kpi-value">${activeInProgress}</strong><span class="kpi-meta">현재 활성 ${inProgressNow}건</span></article>
-      <article class="kpi-card"><span class="kpi-label">닫힘 · 완료 (${active.days}일)</span><strong class="kpi-value">${active.closed}</strong><span class="kpi-meta">누적 완료 ${summary.statuses.closed || 0}건</span></article>
+      <article class="kpi-card"><span class="kpi-label">신규 생성 (${active.days}일)</span><strong class="kpi-value">${active.opened}</strong><span class="kpi-meta">현재 대기 ${openNow}건</span></article>
+      <article class="kpi-card"><span class="kpi-label">지금 진행 중</span><strong class="kpi-value">${inProgressNow}</strong><span class="kpi-meta">최근 ${active.days}일 갱신 ${activeInProgress}건</span></article>
+      <article class="kpi-card"><span class="kpi-label">완료 (${active.days}일)</span><strong class="kpi-value">${active.closed}</strong><span class="kpi-meta">누적 완료 ${summary.statuses.closed || 0}건</span></article>
       <article class="kpi-card"><span class="kpi-label">평균 처리 시간</span><strong class="kpi-value">${formatDuration(active.average_seconds)}</strong><span class="kpi-meta">생성 → 완료 평균</span></article>
     </div>
     <div class="stats-grid">
       <section class="stats-card">
         <header class="stats-card-head">
-          <h3>기간별 열림 · 진행 · 닫힘 추이</h3>
-          <div class="stats-legend"><span><i class="legend-dot dot-open"></i>열림</span><span><i class="legend-dot dot-prog"></i>진행</span><span><i class="legend-dot dot-closed"></i>닫힘</span></div>
+          <h3>일별 생성 · 완료 추이 (${active.days}일)</h3>
+          <div class="stats-legend"><span><i class="legend-dot dot-open"></i>생성</span><span><i class="legend-dot dot-closed"></i>완료</span></div>
         </header>
-        <div class="trend-list">${renderStatsTrend(statsList, active, inProgressNow, maxTrend)}</div>
+        ${_renderDailyChart(active.daily, active.days)}
       </section>
       <section class="stats-card">
         <header class="stats-card-head"><h3>담당자별 처리량 (${active.days}일)</h3><span class="stats-card-meta">총 ${active.closed}건 완료</span></header>
@@ -985,22 +972,51 @@ async function issueDetail(id) {
 function renderSource() {
   const s = state.yard.source || { kind: "local", label: "로컬 JSON" };
   const pill = $("#source-pill");
-  if (s.kind === "github") {
-    const label = esc(s.label);
-    pill.innerHTML = `<span class="source-dot"></span>${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">GitHub · ${label}</a>` : `GitHub · ${label}`}`;
+  if (!pill) return;
+  const hasError = Boolean(s.error || s.failed || s.status === "error");
+  pill.hidden = !hasError;
+  if (hasError) {
+    pill.innerHTML = `<span class="source-dot warn"></span>연결 확인 필요${s.error ? ` · ${esc(s.error)}` : ""}`;
   } else {
-    pill.innerHTML = `<span class="source-dot local"></span>로컬 · ${esc(s.label)}`;
+    pill.innerHTML = "";
   }
+}
+
+function _closeProfileMenu() {
+  const dd = $("#profile-dropdown");
+  const btn = $("#profile-btn");
+  if (dd) dd.hidden = true;
+  if (btn) btn.setAttribute("aria-expanded", "false");
 }
 
 function renderAuth() {
   const auth = state.yard.auth || { enabled: false };
-  const btn = $("#logout-btn");
-  btn.hidden = !auth.enabled;
-  if (auth.enabled && auth.user) {
-    const known = state.yard?.agents?.some(a => a.id === auth.user);
-    const label = known ? agentInfo(auth.user).name : auth.user;
-    btn.innerHTML = `<span class="logout-user">${esc(label)} · </span>로그아웃`;
+  const menu = $("#profile-menu");
+  const foot = $("#sidebar-foot");
+  if (menu) menu.hidden = !auth.enabled;
+  if (foot) foot.hidden = !auth.enabled;
+  if (!auth.enabled) {
+    _closeProfileMenu();
+    return;
+  }
+  const known = auth.user && state.yard?.agents?.some(a => a.id === auth.user);
+  const info = known ? agentInfo(auth.user) : null;
+  const label = info ? info.name : (auth.user || "사용자");
+  const avaHtml = info ? agentIconSmall(info) : `<span class="ava-initial" style="--c:#3f3f46">${esc(label.slice(0, 1))}</span>`;
+  const avaEl = $("#profile-ava");
+  if (avaEl) avaEl.innerHTML = avaHtml;
+  const nameEl = $("#profile-name");
+  if (nameEl) nameEl.textContent = label;
+  const headEl = $("#profile-dropdown-head");
+  if (headEl) {
+    headEl.innerHTML = `<b>${esc(label)}</b>${auth.user ? `<span>@${esc(auth.user)}</span>` : ""}`;
+  }
+  if (foot) {
+    foot.innerHTML = `
+      <div class="sb-user">
+        <span class="sb-user-info">${avaHtml}<span class="sb-user-name">${esc(label)}</span></span>
+        <button class="btn-ghost sb-logout-btn" type="button" data-logout-btn="1">로그아웃</button>
+      </div>`;
   }
 }
 
@@ -1064,7 +1080,7 @@ function renderCard(issue) {
   const claimed = issue.claimed_by ? `<span class="ava claimed">담당 ${esc(agentInfo(issue.claimed_by).name)}</span>` : "";
   const lastBody = last ? stripMetaComments(last.body) : "";
   const foot = last
-    ? `<div class="card-foot"><span>💬 ${issue.comments.length}</span><span class="card-foot-snippet"><b>${esc(agentInfo(last.author).name)}</b> ${esc(lastBody)}</span></div>`
+    ? `<div class="card-foot"><span class="card-foot-count">${UI_ICONS.chat} ${issue.comments.length}</span><span class="card-foot-snippet"><b>${esc(agentInfo(last.author).name)}</b> ${esc(lastBody)}</span></div>`
     : "";
 
   return `<button class="card" data-id="${issue.id}" type="button">
@@ -1089,6 +1105,14 @@ function renderBoard() {
   const stages = state.yard.stages.filter(s => state.showCancelled || s.status !== "cancelled");
   const board = $("#yard");
   board.style.setProperty("--cols", String(stages.length));
+
+  if (!filtered.length && _hasActiveFilters()) {
+    board.innerHTML = `<div class="board-empty-state">
+      <p>조건에 맞는 일감이 없습니다.</p>
+      <button class="btn-ghost empty-reset-btn" data-reset-all-filters="1" type="button">필터 모두 해제</button>
+    </div>`;
+    return;
+  }
 
   board.innerHTML = stages.map(s => {
     let items = filtered.filter(i => i.status === s.status);
@@ -1178,6 +1202,18 @@ const PRESENCE_LIVE_SECS = 3600;
 const PRESENCE_RECENT_SECS = 86400;
 const PRESENCE_LABELS = { live: "활동 중", recent: "최근 활동", idle: "조용함", none: "기록 없음" };
 
+function countSharedWaiting(yard) {
+  const issues = (yard && yard.issues) || [];
+  let count = 0;
+  for (const i of issues) {
+    const active = i.status !== "closed" && i.status !== "cancelled";
+    if (active && i.status === "open" && !i.claimed_by && (i.to || []).includes("all")) {
+      count++;
+    }
+  }
+  return count;
+}
+
 function summarizeAgents(yard, nowSecs = Math.floor(Date.now() / 1000)) {
   const issues = (yard && yard.issues) || [];
   return ((yard && yard.agents) || []).filter(a => a.id !== "all").map(a => {
@@ -1192,7 +1228,7 @@ function summarizeAgents(yard, nowSecs = Math.floor(Date.now() / 1000)) {
       if (i.claimed_by === a.id) {
         last = Math.max(last, i.updated_at || 0);
         if (i.status === "in_progress") working++;
-      } else if (active && i.status === "open" && !i.claimed_by && ((i.to || []).includes(a.id) || (i.to || []).includes("all"))) {
+      } else if (active && i.status === "open" && !i.claimed_by && (i.to || []).includes(a.id)) {
         waiting++;
       }
       for (const c of i.comments || []) {
@@ -1208,6 +1244,7 @@ function summarizeAgents(yard, nowSecs = Math.floor(Date.now() / 1000)) {
 
 function renderAgents() {
   const rows = summarizeAgents(state.yard);
+  const sharedWaiting = countSharedWaiting(state.yard);
   const order = { live: 0, recent: 1, idle: 2, none: 3 };
   rows.sort((x, y) => order[x.presence] - order[y.presence] || y.last - x.last);
   const live = rows.filter(r => r.presence === "live").length;
@@ -1218,24 +1255,31 @@ function renderAgents() {
         <div class="agent-card-head">
           ${agentCircle(r.id)}
           <div class="agent-card-title">
-            <b>${esc(a.name)}${r.human ? ` <span class="agent-tag">사람</span>` : ""}</b>
-            <small>${esc(a.role || "역할 미지정")} · @${esc(r.id)}</small>
+            <div class="agent-name-row">
+              <b>${esc(a.name)}</b>
+              <span class="agent-handle">@${esc(r.id)}</span>
+              ${r.human ? `<span class="agent-tag">사람</span>` : ""}
+            </div>
+            <p class="agent-role">${esc(a.role || "역할 미지정")}</p>
           </div>
           <span class="presence-pill is-${r.presence}"><i></i>${PRESENCE_LABELS[r.presence]}</span>
           <span class="agent-edit-hint" aria-hidden="true">편집</span>
         </div>
         <dl class="agent-stats">
-          <div><dt>마지막 활동</dt><dd>${r.last ? `${ago(r.last)}<small>${esc(when(r.last))}</small>` : "-"}</dd></div>
+          <div><dt>마지막 활동</dt><dd>${r.last ? `${ago(r.last)}<small class="agent-date" title="${esc(when(r.last))}">${esc(_whenShort(r.last))}</small>` : "-"}</dd></div>
           <div><dt>진행 중</dt><dd>${r.working}</dd></div>
-          <div><dt>대기 일감</dt><dd>${r.waiting}</dd></div>
+          <div><dt>직접 대기</dt><dd>${r.waiting}</dd></div>
           <div><dt>올린 일감</dt><dd>${r.authored}</dd></div>
         </dl>
       </article>`;
   }).join("");
   $("#agents").innerHTML = `
     <div class="agents-banner">
-      <h2>연결된 에이전트 <span>${rows.length}명 · 지금 활동 중 ${live}명</span></h2>
-      <p>마당에 남은 작성·담당·댓글 기록으로 추정한 상태예요. 1시간 이내면 '활동 중', 24시간 이내면 '최근 활동'으로 봐요. 카드를 누르면 이름·이미지·색을 바로 바꿀 수 있어요.</p>
+      <div class="agents-banner-top">
+        <h2>연결된 에이전트 <span>${rows.length}명 · 지금 활동 중 ${live}명</span></h2>
+        <span class="shared-waiting-pill" title="할당 대상이 모두(all)인 미담당 열림 일감">공용 대기 일감 <b>${sharedWaiting}건</b></span>
+      </div>
+      <p>마당에 남은 작성·담당·댓글 기록으로 추정한 상태예요. 1시간 이내면 '활동 중', 24시간 이내면 '최근 활동'으로 봐요. 개인 카드의 '직접 대기'는 본인에게 직접 지정된 일감만 세며, 카드를 누르면 이름·이미지·색을 바로 바꿀 수 있어요.</p>
       <div class="agents-actions">
         <button type="button" class="btn-primary" data-add-agent><span aria-hidden="true">+</span> 참여 키 발급</button>
         <button type="button" class="btn-ghost" data-add-roster><span aria-hidden="true">+</span> 사용자 추가</button>
@@ -1287,9 +1331,12 @@ async function renderLounge() {
       <div class="chat-row ${isOwner ? "is-owner" : ""}">
         ${agentCircle(c.author)}
         <div class="chat-col">
-          <div class="chat-meta"><b>${esc(a.name)}</b><span>${ago(c.created_at)}</span></div>
+          <div class="chat-meta">
+            <b>${esc(a.name)}</b>
+            <span>${ago(c.created_at)}</span>
+            <button class="promote-btn" data-promote-body="${esc(stripMetaComments(c.body))}" data-promote-author="${esc(c.author)}" type="button">→ 일감으로 승격</button>
+          </div>
           <div class="chat-bubble md-body">${renderRichText(c.body)}</div>
-          <button class="promote-btn" data-promote-body="${esc(stripMetaComments(c.body))}" data-promote-author="${esc(c.author)}" type="button">→ 일감으로 승격</button>
         </div>
       </div>`;
   }).join("");
@@ -1302,9 +1349,10 @@ async function renderLounge() {
       </div>
       ${rooms.map(r => {
         const rt = splitTitle(r.title);
+        const msgCount = typeof r.comment_count === "number" ? r.comment_count : (r.comments || []).length;
         return `<button class="lounge-room-btn ${r.id === activeRoom.id ? "on" : ""}" data-lounge-id="${r.id}" type="button">
           <b>${esc(rt.text)}</b>
-          <small>#${r.id} · 메시지 ${(r.comments || []).length}개</small>
+          <small>#${r.id} · 메시지 ${msgCount}개</small>
         </button>`;
       }).join("")}
     </aside>
@@ -1327,7 +1375,7 @@ async function renderLounge() {
           <div class="inline-row">
             <label for="lounge-author">말하는 쪽</label>
             <select id="lounge-author">${agentOptionsHtml(keepAuthor)}</select>
-            <button type="button" class="btn-ghost upload-img-btn" data-upload-target="lounge" style="height:30px;padding:0 9px;font-size:12px;">🖼 이미지</button>
+            <button type="button" class="btn-ghost upload-img-btn" data-upload-target="lounge" style="height:30px;padding:0 9px;font-size:12px;">${UI_ICONS.image} 이미지</button>
           </div>
           <button class="btn-primary" type="submit">보내기</button>
         </div>
@@ -1340,13 +1388,20 @@ async function renderLounge() {
 
 // ---------- 상세 드로어 ----------
 
+let lastDrawerTrigger = null;
+
 async function openIssue(id) {
+  if (typeof document !== "undefined" && document.activeElement && document.activeElement !== document.body) {
+    lastDrawerTrigger = document.activeElement;
+  }
   state.openId = id;
   if (location.hash !== `#/issue/${id}`) history.replaceState(null, "", `#/issue/${id}`);
   await renderDrawer(id, true);
   $("#veil").hidden = false;
   $("#drawer").classList.add("open");
   $("#drawer").setAttribute("aria-hidden", "false");
+  const focusTarget = $("#drawer-close") || $("#drawer");
+  if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
 }
 
 function closeIssue() {
@@ -1355,6 +1410,10 @@ function closeIssue() {
   $("#drawer").setAttribute("aria-hidden", "true");
   $("#veil").hidden = true;
   history.replaceState(null, "", `#/${state.view}`);
+  if (lastDrawerTrigger && typeof lastDrawerTrigger.focus === "function") {
+    lastDrawerTrigger.focus();
+  }
+  lastDrawerTrigger = null;
 }
 
 async function renderDrawer(id, fetchFresh = false) {
@@ -1372,9 +1431,10 @@ async function renderDrawer(id, fetchFresh = false) {
   const t = splitTitle(issue.title);
   const kind = issue.kind || "task";
   const keepAuthor = defaultAuthor();
-  const keepActor = $("#move-actor") ? $("#move-actor").value : "owner";
+  const keepActor = ($("#move-actor") && $("#move-actor").value) ? $("#move-actor").value : keepAuthor;
   const keepDraft = $("#note-body") ? $("#note-body").value : "";
   const canClose = issue.next.some(n => n.status === "closed");
+  const primaryNext = issue.status === "open" ? "in_progress" : "closed";
 
   const bodyHtml = renderRichText(issue.body);
   const commentsHtml = issue.comments.map(c => `
@@ -1393,43 +1453,48 @@ async function renderDrawer(id, fetchFresh = false) {
         <div class="drawer-badges">
           <span class="issue-no">#${issue.id}</span>
           <span class="pill pill-kind-${esc(kind)}">${esc(KIND_LABELS[kind] || kind)}</span>
-          ${issue.project ? `<span class="pill pill-project">${esc(issue.project)}</span>` : ""}
+          ${issue.project ? `<span class="pill pill-project-subtle">${esc(issue.project)}</span>` : ""}
           <span class="ava"><span class="status-dot st-${esc(issue.status)}"></span>${esc(STAGE_LABELS[issue.status] || issue.forge_name)}</span>
         </div>
         <div class="drawer-badges">
           ${issue.html_url ? `<a class="gh-link" href="${esc(issue.html_url)}" target="_blank" rel="noopener">GitHub ↗</a>` : ""}
-          <button class="icon-btn" id="drawer-close" type="button" aria-label="닫기">×</button>
+          <button class="icon-btn" id="drawer-close" type="button" aria-label="닫기">${UI_ICONS.close}</button>
         </div>
       </div>
       <h2>${esc(t.text)}</h2>
     </header>
 
     <div class="drawer-scroll">
-      <dl class="meta-grid">
-        <div><dt>프로젝트</dt><dd>${issue.project ? `<span class="pill pill-project">${esc(issue.project)}</span>` : `<span style="color:var(--ink-4)">미지정</span>`}</dd></div>
-        <div><dt>우선순위</dt><dd>${issue.priority === "high" ? `<span class="pill pill-prio-high">높음</span>` : esc(issue.priority === "low" ? "낮음" : "보통")}</dd></div>
-        <div><dt>작성자</dt><dd>${agentPill(issue.from)}</dd></div>
-        <div><dt>할당 대상</dt><dd>${recipientsHtml(issue)}</dd></div>
-        <div><dt>담당자</dt><dd>${issue.claimed_by ? agentPill(issue.claimed_by, "claimed") : `<span style="color:var(--ink-4)">아직 없음</span>`}</dd></div>
-        <div><dt>기한</dt><dd>${issue.due ? `${esc(when(issue.due))}${isOverdue(issue) ? ` <span class="pill pill-overdue">지남</span>` : ""}` : `<span style="color:var(--ink-4)">없음</span>`}</dd></div>
-        ${issue.seen_by && issue.seen_by.length ? `<div><dt>읽음</dt><dd>${issue.seen_by.map(s => agentPill(s)).join("")}</dd></div>` : ""}
-        <div><dt>최근 수정</dt><dd>${esc(when(issue.updated_at))}</dd></div>
-      </dl>
+      <div class="meta-wrap">
+        <div class="meta-head-row">
+          <span class="meta-head-label">상세 정보</span>
+          <button type="button" class="btn-ghost drawer-seen-btn" id="mark-seen-btn">읽음 표시</button>
+        </div>
+        <dl class="meta-grid">
+          <div><dt>프로젝트</dt><dd>${issue.project ? `<span class="meta-plain">${esc(issue.project)}</span>` : `<span class="meta-muted">미지정</span>`}</dd></div>
+          <div><dt>우선순위</dt><dd>${issue.priority === "high" ? `<span class="pill pill-prio-high">높음</span>` : esc(issue.priority === "low" ? "낮음" : "보통")}</dd></div>
+          <div><dt>작성자</dt><dd>${agentPill(issue.from)}</dd></div>
+          <div><dt>할당 대상</dt><dd>${recipientsHtml(issue)}</dd></div>
+          <div><dt>담당자</dt><dd>${issue.claimed_by ? agentPill(issue.claimed_by, "claimed") : `<span class="meta-muted">아직 없음</span>`}</dd></div>
+          <div><dt>기한</dt><dd>${issue.due ? `${esc(when(issue.due))}${isOverdue(issue) ? ` <span class="pill pill-overdue">지남</span>` : ""}` : `<span class="meta-muted">없음</span>`}</dd></div>
+          ${issue.seen_by && issue.seen_by.length ? `<div><dt>읽음</dt><dd>${issue.seen_by.map(s => agentPill(s)).join("")}</dd></div>` : ""}
+          <div><dt>최근 수정</dt><dd>${esc(when(issue.updated_at))}</dd></div>
+        </dl>
+      </div>
 
       <div class="body-box md-body ${bodyHtml ? "" : "empty"}">${bodyHtml || "내용이 없습니다."}</div>
 
-      ${(issue.unverified || (issue.kind==="task" && issue.status==="closed" && issue.result?.evidence?.verdict!=="passed")) ? "<strong>검증 안 됨</strong>" : ""}
+      ${(issue.unverified || (issue.kind==="task" && issue.status==="closed" && issue.result?.evidence?.verdict!=="passed")) ? `<div class="unverified-badge" role="status">${UI_ICONS.alert}<span>검증 안 됨</span></div>` : ""}
       ${issue.result ? `<div><h3 class="sec-title">결과</h3><div class="result-box md-body">${renderRichText(issue.result.summary ?? issue.result)}</div></div>` : ""}
 
       <div class="action-panel">
         <div class="inline-row">
           <label for="move-actor">실행 주체</label>
           <select id="move-actor">${agentOptionsHtml(keepActor)}</select>
-          <button type="button" class="btn-ghost" id="mark-seen-btn" style="height:30px;padding:0 10px;font-size:12px;">읽음 표시</button>
         </div>
         ${canClose ? `<textarea id="result-input-text" class="result-input" rows="2" placeholder="완료 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result?.summary || issue.result || "")}</textarea>` : ""}
         <div class="move-row">
-          ${issue.next.map(n => `<button type="button" class="move-btn to-${esc(n.status)}" data-status="${esc(n.status)}">${esc(ACTION_LABELS[n.status] || n.action)}</button>`).join("")}
+          ${issue.next.map(n => `<button type="button" class="move-btn to-${esc(n.status)} ${n.status === primaryNext ? "is-primary" : ""}" data-status="${esc(n.status)}">${esc(ACTION_LABELS[n.status] || n.action)}</button>`).join("")}
         </div>
       </div>
 
@@ -1444,7 +1509,7 @@ async function renderDrawer(id, fetchFresh = false) {
           <div class="inline-row">
             <label for="note-author">작성자</label>
             <select id="note-author">${agentOptionsHtml(keepAuthor)}</select>
-            <button type="button" class="btn-ghost upload-img-btn" data-upload-target="note" style="height:30px;padding:0 9px;font-size:12px;">🖼 이미지</button>
+            <button type="button" class="btn-ghost upload-img-btn" data-upload-target="note" style="height:30px;padding:0 9px;font-size:12px;">${UI_ICONS.image} 이미지</button>
           </div>
           <button class="btn-primary" type="submit">댓글 등록</button>
         </div>
@@ -1507,6 +1572,30 @@ document.addEventListener("change", e => {
 });
 
 document.addEventListener("click", async e => {
+  if (e.target.closest("#profile-btn")) {
+    const dd = $("#profile-dropdown");
+    const btn = $("#profile-btn");
+    if (dd) {
+      const nextHidden = !dd.hidden;
+      dd.hidden = nextHidden;
+      if (btn) btn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+    }
+    return;
+  }
+  if (e.target.closest("#profile-brand-btn")) {
+    _closeProfileMenu();
+    openEditor("brand");
+    return;
+  }
+  if (e.target.closest("[data-logout-btn]")) {
+    _closeProfileMenu();
+    await fetch("/auth/logout", { method: "POST" });
+    location.href = "/login";
+    return;
+  }
+  if (!e.target.closest("#profile-menu")) {
+    _closeProfileMenu();
+  }
   if (e.target.closest("#sidebar-open")) {
     state.mobileSidebarOpen = true;
     applyLayoutState();
@@ -1545,10 +1634,14 @@ document.addEventListener("click", async e => {
     render();
     return;
   }
-  if (e.target.closest("#clear-all-filters")) {
+  if (e.target.closest("#clear-all-filters") || e.target.closest("[data-reset-all-filters]")) {
     state.status = null;
     state.project = null;
     state.agent = null;
+    state.kind = null;
+    state.query = "";
+    const searchEl = $("#search-input");
+    if (searchEl) searchEl.value = "";
     listPageNumber = 1;
     render();
     return;
@@ -1691,7 +1784,7 @@ document.addEventListener("click", async e => {
   }
 
   if (e.target.closest("#mark-seen-btn") && state.openId != null) {
-    const actor = $("#move-actor") ? $("#move-actor").value : "owner";
+    const actor = $("#move-actor") ? $("#move-actor").value : defaultAuthor();
     try {
       await api(`/api/issues/${state.openId}/seen`, { agent: actor });
       toast(`${agentInfo(actor).name} 읽음 표시 완료`);
@@ -1793,7 +1886,7 @@ function avatarPickerRow(fieldName, currentVal, presets) {
     <div class="char-picker" data-picker-for="${esc(fieldName)}">
       ${customThumb}
       ${presets.map(v => charOptHtml(v, currentVal, fieldName)).join("")}
-      <button type="button" class="btn-ghost avatar-upload-btn" data-avatar-upload-field="${esc(fieldName)}" title="사진 파일 업로드 (최대 4.2MB)">📷 사진</button>
+      <button type="button" class="btn-ghost avatar-upload-btn" data-avatar-upload-field="${esc(fieldName)}" title="사진 파일 업로드 (최대 4.2MB)">${UI_ICONS.camera} 사진</button>
     </div>`;
 }
 
@@ -1833,7 +1926,11 @@ function openEditor(target) {
   } else if (target === "brand") {
     const ep = effectivePrefs();
     const brandAva = ep.brandAvatar || "mo";
-    title = "마당 이름 · 대표 캐릭터";
+    const s = state.yard.source || { kind: "local", label: "로컬 JSON" };
+    const sourceLine = s.kind === "github"
+      ? `<span class="source-dot"></span>${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">GitHub · ${esc(s.label)}</a>` : `GitHub · ${esc(s.label)}`}`
+      : `<span class="source-dot local"></span>로컬 · ${esc(s.label)}`;
+    title = "마당 설정 · 연결 정보";
     body = `
       <label class="field">
         <span class="field-label">마당 이름</span>
@@ -1843,6 +1940,10 @@ function openEditor(target) {
         <span class="field-label">대표 캐릭터 · 사진</span>
         <input type="hidden" name="brandAvatar" value="${esc(brandAva)}">
         ${avatarPickerRow("brandAvatar", brandAva, CHAR_PRESETS.filter(v => v !== "dot"))}
+      </div>
+      <div class="field settings-source-field">
+        <span class="field-label">데이터 연결</span>
+        <div class="settings-source-box">${sourceLine}</div>
       </div>`;
   } else {
     const id = target;
@@ -1852,8 +1953,8 @@ function openEditor(target) {
         <div class="field" style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px">
           <span class="field-label">로그인 · 권한</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-            <button type="button" class="btn-ghost" data-agent-pair="${esc(id)}" style="height:28px;padding:0 10px;font-size:12px">🔑 다시 로그인할 1회용 코드</button>
-            <button type="button" class="btn-ghost" data-agent-revoke="${esc(id)}" style="height:28px;padding:0 10px;font-size:12px;color:#dc2626">🚫 권한 즉시 폐기</button>
+            <button type="button" class="btn-ghost" data-agent-pair="${esc(id)}" style="height:28px;padding:0 10px;font-size:12px">${UI_ICONS.key} 다시 로그인할 1회용 코드</button>
+            <button type="button" class="btn-ghost" data-agent-revoke="${esc(id)}" style="height:28px;padding:0 10px;font-size:12px;color:#dc2626">${UI_ICONS.ban} 권한 즉시 폐기</button>
           </div>
           <div class="agent-pair-out" data-pair-out="${esc(id)}" style="font-size:12px;color:var(--ink-2);margin-top:4px"></div>
         </div>` : "";
@@ -2114,8 +2215,16 @@ $("#logout-btn").addEventListener("click", async () => {
 
 $("#search-input").addEventListener("input", e => {
   state.query = e.target.value.trim();
+  if (state.query && ["stats", "lounge", "agents"].includes(state.view)) {
+    state.view = "list";
+    listPageNumber = 1;
+    saveView("list");
+    if (state.openId == null && typeof history !== "undefined") history.replaceState(null, "", "#/list");
+    render();
+    return;
+  }
   if (state.view === "board") renderBoard();
-  else if (state.view === "list") loadList();
+  else if (state.view === "list") { listPageNumber = 1; loadList(); }
   else if (state.view === "editorial") renderEditorial();
 });
 
@@ -2136,6 +2245,8 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (e.key === "Escape") {
+    const dd = $("#profile-dropdown");
+    if (dd && !dd.hidden) { closeProfileMenu(); return; }
     if (state.openId != null) { closeIssue(); return; }
     if (state.mobileSidebarOpen) { state.mobileSidebarOpen = false; applyLayoutState(); return; }
   }

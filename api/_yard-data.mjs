@@ -50,6 +50,31 @@ function toUnixSeconds(value) {
   return 0;
 }
 
+function utcDayKey(secs) {
+  return new Date(secs * 1000).toISOString().slice(0, 10);
+}
+
+function buildDailySeries(nowSec, days, opened, closed) {
+  const keys = [];
+  const buckets = Object.create(null);
+  const endDayStart = Math.floor(nowSec / 86400) * 86400;
+  for (let i = days - 1; i >= 0; i--) {
+    const key = utcDayKey(endDayStart - i * 86400);
+    keys.push(key);
+    buckets[key] = { date: key, created: 0, closed: 0 };
+  }
+  for (const item of opened) {
+    const key = utcDayKey(toUnixSeconds(item.created_at));
+    if (buckets[key]) buckets[key].created += 1;
+  }
+  for (const item of closed) {
+    const ts = toUnixSeconds(item.closed_at) || toUnixSeconds(item.updated_at);
+    const key = utcDayKey(ts);
+    if (buckets[key]) buckets[key].closed += 1;
+  }
+  return keys.map(key => buckets[key]);
+}
+
 function yardStatistics(issues, now = Math.floor(Date.now() / 1000)) {
   const nowSec = toUnixSeconds(now) || Math.floor(Date.now() / 1000);
   const tickets = issues.filter(i => i.kind !== "chat");
@@ -83,6 +108,7 @@ function yardStatistics(issues, now = Math.floor(Date.now() / 1000)) {
       in_progress: inProgress.length,
       closed: closed.length,
       earliest_at: earliestAt || null,
+      daily: buildDailySeries(nowSec, days, opened, closed),
       throughput: countBy(closed, i => i.claimed_by),
       projects: countBy(opened, i => i.project),
       average_seconds: durations.length
