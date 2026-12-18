@@ -444,7 +444,22 @@ function matchesFilters(issue) {
   return true;
 }
 
+const pendingReads = new Map();
+const detailCache = new Map();
+let listPageNumber = 1;
+let listMode = false;
+let listRequest = 0;
+
 async function api(path, body) {
+  if (body !== undefined) {
+    detailCache.clear();
+    return requestApi(path, body);
+  }
+  if (pendingReads.has(path)) return pendingReads.get(path);
+  const read = requestApi(path).finally(() => pendingReads.delete(path));
+  pendingReads.set(path, read);
+  return read;
+  async function requestApi(path, body) {
   const opt = body === undefined ? {} : {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -457,7 +472,8 @@ async function api(path, body) {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `요청 실패 (${res.status})`);
-  return data;
+    return data;
+  }
 }
 
 let toastTimer;
@@ -473,8 +489,11 @@ function toast(msg, kind = "ok") {
 
 async function load() {
   try {
-    state.yard = await api("/api/yard");
-    render();
+    const next = await api("/api/yard");
+    if (JSON.stringify(next) !== JSON.stringify(state.yard)) {
+      state.yard = next;
+      render();
+    }
     $("#refreshed").textContent = `동기화 ${new Date().toLocaleTimeString("ko-KR")}`;
   } catch (e) {
     toast(`불러오기 실패: ${e.message}`, "err");
@@ -495,6 +514,7 @@ function render() {
     $("#agents-view").hidden = true;
     renderFilters();
     renderBoard();
+    renderYardData();
   } else if (state.view === "editorial") {
     $("#board-toolbar").hidden = true;
     $("#board-view").hidden = true;
@@ -517,7 +537,59 @@ function render() {
     $("#agents-view").hidden = true;
     renderLounge();
   }
-  if (state.openId != null) renderDrawer(state.openId, false);
+  if (state.openId != null) renderDrawer(state.openId, true);
+}
+
+function renderYardData() {
+  const { summary, statistics } = state.yard;
+  if (!summary) return;
+  $("#yard-summary").hidden = false;
+  $("#yard-statistics").hidden = false;
+  $("#toggle-list").hidden = false;
+  const counts = (label, values) => `<p>${label} ${Object.entries(values).map(([k, v]) => `${esc(k === "__none__" ? "미지정" : k)} ${v}`).join(" · ")}</p>`;
+  $("#yard-summary").innerHTML = counts("프로젝트", summary.projects) +
+    counts("담당", summary.assignees) + counts("상태", summary.statuses) +
+    summary.rooms.map(r => `<button class="btn-ghost" data-id="${r.id}" type="button">${esc(r.title)}</button>`).join("");
+  $("#yard-statistics").innerHTML = statistics.map(s =>
+    `<p>${s.days}일 · 열림 ${s.opened} · 완료 ${s.closed} · 평균 ${s.average_seconds === null ? "—" : Math.round(s.average_seconds / 3600) + "시간"}</p>` +
+    counts("담당별 완료", s.throughput)).join("");
+  $("#yard").hidden = listMode;
+  $("#yard-list").hidden = !listMode;
+  $("#toggle-list").textContent = listMode ? "보드 보기" : "목록 보기";
+  if (!listMode) return;
+  const options = (id, values) => {
+    const select = $(id);
+    const previous = select.value;
+    select.innerHTML = '<option value="">전체</option>' + values.map(k => `<option value="${esc(k)}">${esc(k)}</option>`).join("");
+    select.value = values.includes(previous) ? previous : "";
+  };
+  options("#list-status", Object.keys(summary.statuses));
+  options("#list-assignee", Object.keys(summary.assignees));
+  options("#list-label", [...new Set(state.yard.issues.flatMap(i => i.labels))].sort());
+  loadList();
+}
+
+async function loadList() {
+  const request = ++listRequest;
+  const query = new URLSearchParams({ page: listPageNumber, status: $("#list-status").value,
+    assignee: $("#list-assignee").value, label: $("#list-label").value, sort: $("#list-sort").value });
+  try {
+    const result = await api("/api/yard/list?" + query);
+    if (request !== listRequest || !listMode) return;
+    $("#list-items").innerHTML = result.issues.map(renderCard).join("");
+    $("#list-page").textContent = `${result.page} / ${Math.max(1, Math.ceil(result.total / result.per_page))}`;
+    $("#list-prev").disabled = result.page <= 1;
+    $("#list-next").disabled = result.page * result.per_page >= result.total;
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function issueDetail(id) {
+  const summary = state.yard?.issues.find(i => i.id === id);
+  const cached = detailCache.get(id);
+  if (summary?.version && cached?.version === summary.version) return cached;
+  const detail = await api(`/api/issues/${id}`);
+  detailCache.set(id, detail);
+  return detail;
 }
 
 function renderSource() {
@@ -817,7 +889,8 @@ async function renderLounge() {
   let activeRoom = rooms.find(r => r.id === state.loungeId);
   if (state.yard.source && state.yard.source.kind === "github" && (!activeRoom.comments || !activeRoom.comments.length)) {
     try {
-      const fresh = await api(`/api/issues/${activeRoom.id}`);
+      const fresh = await issueDetail(activeRoom.id);
+      if (state.view !== "lounge" || state.loungeId !== activeRoom.id) return;
       activeRoom = fresh;
     } catch (_) {}
   }
@@ -910,7 +983,8 @@ async function renderDrawer(id, fetchFresh = false) {
   let issue = state.yard && state.yard.issues.find(i => i.id === id);
   if (fetchFresh || !issue) {
     try {
-      issue = await api(`/api/issues/${id}`);
+      issue = await issueDetail(id);
+      if (state.openId !== null && state.openId !== id) return;
     } catch (e) {
       toast(e.message, "err");
       closeIssue();
@@ -1055,9 +1129,25 @@ let pendingUploadTarget = null;
 
 document.addEventListener("change", e => {
   if (AUTHOR_SELECTORS.includes(`#${e.target.id}`)) rememberAuthor(e.target.value);
+  if (["list-status", "list-assignee", "list-label", "list-sort"].includes(e.target.id)) {
+    listPageNumber = 1;
+    loadList();
+  }
 });
 
 document.addEventListener("click", async e => {
+  if (e.target.closest("#toggle-list")) {
+    listMode = !listMode;
+    renderYardData();
+    return;
+  }
+  if (e.target.closest("#list-prev") || e.target.closest("#list-next")) {
+    listPageNumber = Math.max(1, listPageNumber + (e.target.closest("#list-next") ? 1 : -1));
+    await loadList();
+    return;
+  }
+  const summaryRoom = e.target.closest("#yard-summary [data-id]");
+  if (summaryRoom) { await openIssue(Number(summaryRoom.dataset.id)); return; }
   const upBtn = e.target.closest("[data-upload-target]");
   if (upBtn) {
     pendingUploadTarget = upBtn.dataset.uploadTarget;
@@ -1621,7 +1711,9 @@ function fromHash() {
     history.replaceState(null, "", "#/agents");
   }
   if (location.hash === "#/editorial" || location.hash === "#/lounge" || location.hash === "#/board" || location.hash === "#/agents") {
-    state.view = location.hash.slice(2);
+    const view = location.hash.slice(2);
+    if (state.view === view) return;
+    state.view = view;
     saveView(state.view);
     render();
   }

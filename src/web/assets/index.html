@@ -63,6 +63,19 @@
 </section>
 
 <main class="board-wrap" id="board-view">
+  <aside id="yard-summary" aria-label="마당 요약" hidden></aside>
+  <section id="yard-statistics" aria-label="통계" hidden></section>
+  <button class="btn-ghost" id="toggle-list" type="button" hidden>목록 보기</button>
+  <section id="yard-list" hidden aria-label="일감 목록">
+    <label>상태 <select id="list-status"></select></label>
+    <label>담당 <select id="list-assignee"></select></label>
+    <label>라벨 <select id="list-label"></select></label>
+    <label>정렬 <select id="list-sort"><option value="updated">최근 변경</option><option value="created">최근 생성</option></select></label>
+    <div id="list-items"></div>
+    <button class="btn-ghost" id="list-prev" type="button">이전</button>
+    <span id="list-page"></span>
+    <button class="btn-ghost" id="list-next" type="button">다음</button>
+  </section>
   <div class="board" id="yard" aria-label="마당 보드"></div>
 </main>
 

@@ -634,33 +634,61 @@ async function readRawBodyBuffer(req, maxBytes) {
   return Buffer.concat(chunks);
 }
 
+import yardData from "./_yard-data.mjs";
+
 const PROFILES_CACHE_TTL_MS = 60_000;
 let profilesCache = { repo: null, fetchedAt: 0, value: null };
 let yardIssuesCache = { repo: null, etag: null, data: null };
+let statisticsCache = null;
+let yardPending = null;
+let yardGeneration = 0;
 
 export function clearYardCaches() {
+  invalidateIssueCache();
   profilesCache = { repo: null, fetchedAt: 0, value: null };
+}
+
+function invalidateIssueCache() {
+  yardGeneration++;
+  yardPending = null;
+  statisticsCache = null;
   yardIssuesCache = { repo: null, etag: null, data: null };
 }
 
 // Sorted by update time, so an unchanged first page (304, free of rate limit) means an unchanged list.
 async function fetchYardIssues(cfg,since) {
-  const path = "/issues?state=all&per_page=100&sort=updated&direction=desc"+sinceQuery(since);
-  if (sinceQuery(since)) return allPages(cfg,path);
-  const cached = yardIssuesCache.repo === cfg.repo && yardIssuesCache.etag ? yardIssuesCache : null;
+  if (sinceQuery(since)) return allPages(cfg,"/issues?state=all&per_page=100&sort=updated&direction=desc"+sinceQuery(since));
+  return refreshYardIssues(cfg, yardGeneration);
+}
+
+async function fetchWebYardIssues(cfg) {
+  if (yardIssuesCache.repo === cfg.repo && Date.now() - yardIssuesCache.fetchedAt < 15_000) return yardIssuesCache.data;
+  if (yardPending?.repo === cfg.repo) return yardPending.promise;
+  const promise = refreshYardIssues(cfg, yardGeneration);
+  yardPending = { repo: cfg.repo, promise };
+  try { return await promise; }
+  finally { if (yardPending?.promise === promise) yardPending = null; }
+}
+
+async function refreshYardIssues(cfg, generation) {
+  const path = "/issues?state=all&per_page=100&sort=updated&direction=desc";
+  const cached = yardIssuesCache.repo === cfg.repo && yardIssuesCache.etag && yardIssuesCache.data.length < 100 ? yardIssuesCache : null;
   const res = await fetch(`https://api.github.com/repos/${cfg.repo}${path}`, { headers: {
     Authorization: `Bearer ${cfg.token}`, Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "moru-madang-vercel",
     ...(cached ? { "If-None-Match": cached.etag } : {}),
   } });
-  if (res.status === 304 && cached) return cached.data;
+  if (res.status === 304 && cached) {
+    if (generation === yardGeneration) cached.fetchedAt = Date.now();
+    return cached.data;
+  }
   if (!res.ok) fail(502,`GitHub API ${res.status}`);
   const data = await res.json();
   for (let n=2, batch=data; batch.length === 100; n++) {
     batch = await ghFetch(cfg,path+"&page="+n);
     data.push(...batch);
   }
-  yardIssuesCache = { repo: cfg.repo, etag: res.headers?.get?.("etag") || null, data };
+  if (generation === yardGeneration) yardIssuesCache = { repo: cfg.repo, fetchedAt: Date.now(), etag: res.headers?.get?.("etag") || null, data };
   return data;
 }
 
@@ -703,6 +731,7 @@ async function createTicket(cfg,from,body,key) {
     const labels = issueLabels(draft);
     await ensureLabels(cfg,labels);
     const gh = await ghFetch(cfg,"/issues",{method:"POST",body:JSON.stringify({title,body:encodeIssueBody(body.body || "",draft),labels})});
+    invalidateIssueCache();
     return [201,ghToIssue(gh)];
   };
   return await (receipt ? locked(cfg,receipt.key,ghFetch,create) : create());
@@ -735,12 +764,15 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       const prefix = receipt ? "<!-- madang-key: "+receipt+" -->\n" : "";
       await ghFetch(cfg,"/issues/"+id+"/comments",{method:"POST",
         body:JSON.stringify({body:encodeCommentBody(actor,prefix+args.body.trim())})});
+      invalidateIssueCache();
       issue.last_comment_author = actor;
       // The comment is already stored; failing here would make a keyless retry post it twice.
       try { await patchIssueMetaOnly(cfg,issue); } catch {}
       return fetchIssue(cfg,id);
     }
-    return patchIssue(cfg,issue);
+    const updated = await patchIssue(cfg,issue);
+    invalidateIssueCache();
+    return updated;
   });
 }
 
@@ -1438,6 +1470,7 @@ function ghToIssue(gh, comments = []) {
     comments,
     created_at: isoToUnix(gh.created_at),
     updated_at: isoToUnix(gh.updated_at),
+    closed_at: isoToUnix(gh.closed_at),
     html_url: gh.html_url || null,
   };
 }
@@ -1624,6 +1657,17 @@ function sendJson(res, status, data) {
   res.statusCode = status;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.end(JSON.stringify(data));
+}
+
+function sendConditionalJson(req, res, data) {
+  const etag = '"' + crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex") + '"';
+  res.setHeader("ETag", etag);
+  res.setHeader("Cache-Control", "private, no-cache");
+  if (req.headers["if-none-match"] === etag) {
+    res.statusCode = 304;
+    return res.end();
+  }
+  return sendJson(res, 200, data);
 }
 
 function sendRedirect(res, location) {
@@ -2193,14 +2237,27 @@ export default async function handler(req, res) {
         return sendJson(res, 200, updated);
       }
 
+      if (method === "GET" && pathname === "/api/yard/list") {
+        const raw = await fetchWebYardIssues(cfg);
+        const issues = raw.filter(g => !g.pull_request).map(g => ({
+          ...toIssueView(ghToIssue(g, [])), labels: (g.labels || []).map(l => l.name),
+        }));
+        return sendConditionalJson(req, res, yardData.listPage(issues, url.searchParams));
+      }
+
       if (method === "GET" && pathname === "/api/yard") {
         const [raw, prof] = await Promise.all([
-          fetchYardIssues(cfg),
+          fetchWebYardIssues(cfg),
           fetchProfilesFromGitHub(cfg),
         ]);
-        const issues = raw.filter(g => !g.pull_request).map(g => ghToIssue(g, []));
+        const githubIssues = raw.filter(g => !g.pull_request);
+        const issues = githubIssues.map(g => ghToIssue(g, []));
         const projects = Array.from(new Set(issues.map(i => i.project).filter(Boolean))).sort();
-        return sendJson(res, 200, {
+        if (statisticsCache?.raw !== raw || Date.now() - statisticsCache.at >= 60_000) {
+          statisticsCache = { raw, at: Date.now(), value: yardData.yardStatistics(issues) };
+        }
+        return sendConditionalJson(req, res, {
+          summary: yardData.yardSummary(issues), statistics: statisticsCache.value,
           source: { kind: "github", label: cfg.repo, url: `https://github.com/${cfg.repo}/issues` },
           auth: { enabled: auth.enabled, ...(user ? { user } : {}) },
           profiles: prof.profiles,
@@ -2208,7 +2265,10 @@ export default async function handler(req, res) {
           kinds: KINDS,
           projects,
           stages: STAGES,
-          issues: issues.map(toIssueView),
+          issues: issues.map((issue, index) => ({
+            ...toIssueView(issue),
+            labels: [...new Set([...issueLabels(issue), ...(githubIssues[index].labels || []).map(l => l.name)])],
+          })),
         });
       }
 
