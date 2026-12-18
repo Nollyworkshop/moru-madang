@@ -35,28 +35,53 @@ const ACTION_LABELS = {
 };
 
 const VIEW_KEY = "madang_active_view_v1";
+const VALID_VIEWS = ["board", "list", "stats", "editorial", "lounge", "agents"];
 function loadSavedView() {
   try {
     const h = location.hash;
-    if (h === "#/editorial" || h === "#/lounge" || h === "#/board" || h === "#/agents") return h.slice(2);
+    if (h && h.startsWith("#/") && VALID_VIEWS.includes(h.slice(2))) return h.slice(2);
     const v = localStorage.getItem(VIEW_KEY);
-    if (v === "board" || v === "editorial" || v === "lounge" || v === "agents") return v;
+    if (VALID_VIEWS.includes(v)) return v;
   } catch {}
   return "board";
 }
 function saveView(v) {
   try { localStorage.setItem(VIEW_KEY, v); } catch {}
 }
+function loadInitialLayout() {
+  try {
+    const params = new URLSearchParams(location.search || "");
+    const q = params.get("layout");
+    if (q === "a" || q === "b") return q;
+  } catch {}
+  return "a";
+}
+function loadInitialCollapsed(layout) {
+  if (layout !== "b") return false;
+  try {
+    const params = new URLSearchParams(location.search || "");
+    if (params.get("expanded") === "1") return false;
+  } catch {}
+  return true;
+}
 
+const initialLayout = loadInitialLayout();
 const state = {
   yard: null,
-  view: loadSavedView(), // "board" | "editorial" | "lounge"
+  view: loadSavedView(), // "board" | "list" | "stats" | "editorial" | "lounge" | "agents"
+  layout: initialLayout, // "a" (fixed) | "b" (collapsible icon rail)
+  sidebarCollapsed: loadInitialCollapsed(initialLayout),
+  mobileSidebarOpen: false,
   project: null,
   agent: null,
+  status: null,
   kind: null,
   query: "",
   showCancelled: false,
   showAllClosed: false,
+  statsDays: 30,
+  listSort: "updated",
+  listDir: "desc",
   openId: null,
   loungeId: null,
 };
@@ -347,10 +372,13 @@ function renderBrand() {
 }
 
 function agentIconSmall(a) {
+  const initial = esc((a.name || "?").slice(0, 1));
   if (a.avatar === "mo") return `<img class="ava-mo" src="/assets/mo.png" alt="${esc(a.name)}">`;
-  if (isAvatarUrl(a.avatar)) return `<img class="ava-mo" src="${esc(a.avatar)}" alt="${esc(a.name)}">`;
+  if (isAvatarUrl(a.avatar)) {
+    return `<span class="ava-img-wrap"><img class="ava-mo" src="${esc(a.avatar)}" alt="${esc(a.name)}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="ava-initial" style="--c:${a.color}" hidden>${initial}</span></span>`;
+  }
   if (a.avatar && a.avatar !== "dot") return `<span class="ava-emoji">${esc(a.avatar)}</span>`;
-  return `<span class="agent-dot" style="--c:${a.color}"></span>`;
+  return `<span class="ava-initial" style="--c:${a.color}">${initial}</span>`;
 }
 
 function agentPill(id, extraClass = "") {
@@ -429,12 +457,17 @@ function chatRooms() {
 }
 
 function matchesFilters(issue) {
+  if (state.status && issue.status !== state.status) return false;
   if (state.project === "__none__") {
     if (issue.project) return false;
   } else if (state.project && issue.project !== state.project) {
     return false;
   }
-  if (state.agent && !involves(issue, state.agent)) return false;
+  if (state.agent === "__none__") {
+    if (issue.claimed_by) return false;
+  } else if (state.agent && !involves(issue, state.agent)) {
+    return false;
+  }
   if (state.kind && (issue.kind || "task") !== state.kind) return false;
   if (state.query) {
     const q = state.query.toLowerCase();
@@ -447,7 +480,6 @@ function matchesFilters(issue) {
 const pendingReads = new Map();
 const detailCache = new Map();
 let listPageNumber = 1;
-let listMode = false;
 let listRequest = 0;
 
 async function api(path, body) {
@@ -500,87 +532,444 @@ async function load() {
   }
 }
 
+function applyLayoutState() {
+  if (typeof document === "undefined" || !document.body) return;
+  document.body.dataset.layout = state.layout;
+  const collapsed = state.layout === "b" && state.sidebarCollapsed;
+  document.body.dataset.sidebarCollapsed = collapsed ? "true" : "false";
+  document.body.dataset.mobileSidebar = state.mobileSidebarOpen ? "open" : "closed";
+  const toggleBtn = $("#sidebar-toggle");
+  if (toggleBtn) toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  const openBtn = $("#sidebar-open");
+  if (openBtn) openBtn.setAttribute("aria-expanded", state.mobileSidebarOpen ? "true" : "false");
+  const veil = $("#sidebar-veil");
+  if (veil) veil.hidden = !state.mobileSidebarOpen;
+  if (document.querySelectorAll) {
+    document.querySelectorAll("[data-layout-opt]").forEach(btn => {
+      btn.classList.toggle("on", btn.dataset.layoutOpt === state.layout);
+    });
+  }
+}
+
 function render() {
   if (!state.yard) return;
+  applyLayoutState();
   renderBrand();
   renderSource();
   renderAuth();
   renderModeTabs();
+  renderSidebar();
+  const views = {
+    board: "#board-view",
+    list: "#list-view",
+    stats: "#stats-view",
+    editorial: "#editorial-view",
+    lounge: "#lounge-view",
+    agents: "#agents-view",
+  };
+  for (const [key, sel] of Object.entries(views)) {
+    const el = $(sel);
+    if (el) el.hidden = state.view !== key;
+  }
+  const toolbar = $("#board-toolbar");
+  if (toolbar) toolbar.hidden = state.view !== "board";
+
   if (state.view === "board") {
-    $("#board-toolbar").hidden = false;
-    $("#board-view").hidden = false;
-    $("#editorial-view").hidden = true;
-    $("#lounge-view").hidden = true;
-    $("#agents-view").hidden = true;
     renderFilters();
     renderBoard();
-    renderYardData();
+  } else if (state.view === "list") {
+    renderListHeader();
+    loadList();
+  } else if (state.view === "stats") {
+    renderStatistics();
   } else if (state.view === "editorial") {
-    $("#board-toolbar").hidden = true;
-    $("#board-view").hidden = true;
-    $("#editorial-view").hidden = false;
-    $("#lounge-view").hidden = true;
-    $("#agents-view").hidden = true;
     renderEditorial();
   } else if (state.view === "agents") {
-    $("#board-toolbar").hidden = true;
-    $("#board-view").hidden = true;
-    $("#editorial-view").hidden = true;
-    $("#lounge-view").hidden = true;
-    $("#agents-view").hidden = false;
     renderAgents();
   } else {
-    $("#board-toolbar").hidden = true;
-    $("#board-view").hidden = true;
-    $("#editorial-view").hidden = true;
-    $("#lounge-view").hidden = false;
-    $("#agents-view").hidden = true;
     renderLounge();
   }
   if (state.openId != null) renderDrawer(state.openId, true);
 }
 
-function renderYardData() {
-  const { summary, statistics } = state.yard;
-  if (!summary) return;
-  $("#yard-summary").hidden = false;
-  $("#yard-statistics").hidden = false;
-  $("#toggle-list").hidden = false;
-  const counts = (label, values) => `<p>${label} ${Object.entries(values).map(([k, v]) => `${esc(k === "__none__" ? "미지정" : k)} ${v}`).join(" · ")}</p>`;
-  $("#yard-summary").innerHTML = counts("프로젝트", summary.projects) +
-    counts("담당", summary.assignees) + counts("상태", summary.statuses) +
-    summary.rooms.map(r => `<button class="btn-ghost" data-id="${r.id}" type="button">${esc(r.title)}</button>`).join("");
-  $("#yard-statistics").innerHTML = statistics.map(s =>
-    `<p>${s.days}일 · 열림 ${s.opened} · 완료 ${s.closed} · 평균 ${s.average_seconds === null ? "—" : Math.round(s.average_seconds / 3600) + "시간"}</p>` +
-    counts("담당별 완료", s.throughput)).join("");
-  $("#yard").hidden = listMode;
-  $("#yard-list").hidden = !listMode;
-  $("#toggle-list").textContent = listMode ? "보드 보기" : "목록 보기";
-  if (!listMode) return;
-  const options = (id, values) => {
-    const select = $(id);
-    const previous = select.value;
-    select.innerHTML = '<option value="">전체</option>' + values.map(k => `<option value="${esc(k)}">${esc(k)}</option>`).join("");
-    select.value = values.includes(previous) ? previous : "";
-  };
-  options("#list-status", Object.keys(summary.statuses));
-  options("#list-assignee", Object.keys(summary.assignees));
-  options("#list-label", [...new Set(state.yard.issues.flatMap(i => i.labels))].sort());
-  loadList();
+const SB_ICONS = {
+  board: `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3.5" width="4" height="13" rx="1"/><rect x="8" y="3.5" width="4" height="9" rx="1"/><rect x="13" y="3.5" width="4" height="11" rx="1"/></svg>`,
+  list: `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 5.5h12M4 10h12M4 14.5h12" stroke-linecap="round"/></svg>`,
+  stats: `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 15.5V10m4.5 5.5V5.5M13 15.5V8m3 7.5v-4" stroke-linecap="round"/></svg>`,
+  editorial: `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4.5 4h11v12h-11z" rx="1"/><path d="M7.5 8h5M7.5 11.5h3.5" stroke-linecap="round"/></svg>`,
+  lounge: `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 5.5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 16 5.5v6a1.5 1.5 0 0 1-1.5 1.5H9l-3.5 3v-3H5.5A1.5 1.5 0 0 1 4 11.5z" stroke-linejoin="round"/></svg>`,
+  agents: `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="7" r="2.5"/><path d="M3.5 15.5c.6-2.2 2.2-3.5 4.5-3.5s3.9 1.3 4.5 3.5" stroke-linecap="round"/><circle cx="14" cy="8" r="2"/><path d="M13.5 12c1.6.2 2.7 1.2 3.2 2.8" stroke-linecap="round"/></svg>`,
+  filter: `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3.5 5h13l-4.8 5.6v4.4l-3.4 1.5v-5.9z" stroke-linejoin="round"/></svg>`,
+  room: `<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 7h10M5 13h10M8 4l-1.2 12M13.2 4L12 16" stroke-linecap="round"/></svg>`,
+};
+
+function renderSidebar() {
+  const navEl = $("#sidebar-nav");
+  if (!navEl) return;
+  const summary = state.yard.summary || { projects: {}, assignees: {}, statuses: {}, rooms: [] };
+  const allBoard = boardIssues();
+  const activeBoard = allBoard.filter(i => i.status !== "closed" && i.status !== "cancelled").length;
+  const activeEditorial = editorialIssues().filter(i => i.status !== "closed").length;
+  const rooms = summary.rooms && summary.rooms.length ? summary.rooms : chatRooms();
+  const liveAgents = summarizeAgents(state.yard).filter(r => r.presence === "live").length;
+  const statsList = state.yard.statistics || [];
+  const stat30 = statsList.find(s => s.days === 30) || statsList[0];
+
+  const navItems = [
+    { id: "board", label: "보드", count: activeBoard },
+    { id: "list", label: "목록", count: allBoard.length },
+    { id: "stats", label: "통계", count: stat30 ? stat30.closed : 0 },
+    { id: "editorial", label: "편집국", count: activeEditorial },
+    { id: "lounge", label: "수다방", count: rooms.length },
+    { id: "agents", label: "에이전트", count: liveAgents },
+  ];
+
+  navEl.innerHTML = navItems.map(item => `
+    <button class="sb-nav-item ${state.view === item.id ? "on" : ""}" data-view="${item.id}" type="button" title="${esc(item.label)} (${item.count})">
+      <span class="sb-icon">${SB_ICONS[item.id]}</span>
+      <span class="sb-label">${esc(item.label)}</span>
+      <span class="sb-count">${item.count}</span>
+    </button>
+  `).join("");
+
+  const activeFilterCount = [state.status, state.project, state.agent].filter(Boolean).length;
+  const railEl = $("#sidebar-rail-actions");
+  if (railEl) {
+    railEl.innerHTML = `
+      <button class="sb-rail-btn ${activeFilterCount ? "has-active" : ""}" data-expand-sidebar="filters" type="button" title="필터 펼치기${activeFilterCount ? ` (${activeFilterCount}개 적용 중)` : ""}">
+        <span class="sb-icon">${SB_ICONS.filter}</span>
+        ${activeFilterCount ? `<span class="sb-rail-dot">${activeFilterCount}</span>` : ""}
+      </button>
+      <button class="sb-rail-btn" data-expand-sidebar="rooms" type="button" title="채팅방 ${rooms.length}개">
+        <span class="sb-icon">${SB_ICONS.lounge}</span>
+        <span class="sb-rail-badge">${rooms.length}</span>
+      </button>
+    `;
+  }
+
+  const statusOrder = ["open", "in_progress", "closed", "cancelled"];
+  const statusItems = statusOrder
+    .filter(st => summary.statuses[st] !== undefined || st !== "cancelled")
+    .map(st => {
+      const cnt = summary.statuses[st] || 0;
+      const active = state.status === st;
+      return `<button class="sb-item ${active ? "on" : ""}" data-status-filter="${esc(st)}" type="button">
+        <span class="sb-item-left"><span class="status-dot st-${esc(st)}"></span><span class="sb-item-text">${esc(STAGE_LABELS[st] || st)}</span></span>
+        <span class="sb-count">${cnt}</span>
+      </button>`;
+    }).join("");
+
+  const projectEntries = Object.entries(summary.projects || {})
+    .sort((a, b) => (a[0] === "__none__" ? 1 : b[0] === "__none__" ? -1 : b[1] - a[1] || a[0].localeCompare(b[0])));
+  const totalIssues = Object.values(summary.projects || {}).reduce((s, n) => s + n, 0) || allBoard.length;
+  const projectItems = [
+    `<button class="sb-item ${!state.project ? "on" : ""}" data-project="" type="button">
+      <span class="sb-item-left"><span class="sb-item-text">전체</span></span>
+      <span class="sb-count">${totalIssues}</span>
+    </button>`,
+    ...projectEntries.map(([key, cnt]) => {
+      const label = key === "__none__" ? "미지정" : key;
+      return `<button class="sb-item ${state.project === key ? "on" : ""}" data-project="${esc(key)}" type="button">
+        <span class="sb-item-left"><span class="sb-item-text">${esc(label)}</span></span>
+        <span class="sb-count">${cnt}</span>
+      </button>`;
+    }),
+  ].join("");
+
+  const assigneeEntries = Object.entries(summary.assignees || {})
+    .sort((a, b) => (a[0] === "__none__" ? 1 : b[0] === "__none__" ? -1 : b[1] - a[1] || a[0].localeCompare(b[0])));
+  const assigneeItems = [
+    `<button class="sb-item ${!state.agent ? "on" : ""}" data-agent="" type="button">
+      <span class="sb-item-left"><span class="sb-item-text">전체</span></span>
+      <span class="sb-count">${totalIssues}</span>
+    </button>`,
+    ...assigneeEntries.map(([key, cnt]) => {
+      if (key === "__none__") {
+        return `<button class="sb-item ${state.agent === "__none__" ? "on" : ""}" data-agent="__none__" type="button">
+          <span class="sb-item-left"><span class="ava-initial ava-none">–</span><span class="sb-item-text">미지정</span></span>
+          <span class="sb-count">${cnt}</span>
+        </button>`;
+      }
+      const a = agentInfo(key);
+      return `<button class="sb-item ${state.agent === key ? "on" : ""}" data-agent="${esc(key)}" type="button">
+        <span class="sb-item-left">${agentIconSmall(a)}<span class="sb-item-text">${esc(a.name)}</span></span>
+        <span class="sb-count">${cnt}</span>
+      </button>`;
+    }),
+  ].join("");
+
+  const filtersEl = $("#sidebar-filters");
+  if (filtersEl) {
+    filtersEl.innerHTML = `
+      <div class="sb-group">
+        <div class="sb-group-head">
+          <span>상태</span>
+          ${state.status ? `<button class="sb-clear" data-status-filter="" type="button">해제</button>` : ""}
+        </div>
+        <div class="sb-list">${statusItems}</div>
+      </div>
+      <div class="sb-group">
+        <div class="sb-group-head">
+          <span>프로젝트</span>
+          ${state.project ? `<button class="sb-clear" data-project="" type="button">해제</button>` : ""}
+        </div>
+        <div class="sb-list">${projectItems}</div>
+      </div>
+      <div class="sb-group">
+        <div class="sb-group-head">
+          <span>담당자</span>
+          ${state.agent ? `<button class="sb-clear" data-agent="" type="button">해제</button>` : ""}
+        </div>
+        <div class="sb-list">${assigneeItems}</div>
+      </div>
+    `;
+  }
+
+  const roomsEl = $("#sidebar-rooms");
+  if (roomsEl) {
+    roomsEl.innerHTML = `
+      <div class="sb-group">
+        <div class="sb-group-head">
+          <span>채팅방</span>
+          <span class="sb-head-count">${rooms.length}</span>
+        </div>
+        <div class="sb-list">
+          ${rooms.length
+            ? rooms.map(r => `<button class="sb-item ${state.view === "lounge" && state.loungeId === r.id ? "on" : ""}" data-sidebar-room="${r.id}" type="button">
+                <span class="sb-item-left"><span class="sb-room-hash">${SB_ICONS.room}</span><span class="sb-item-text">${esc(r.title)}</span></span>
+              </button>`).join("")
+            : `<p class="sb-empty">열린 채팅방 없음</p>`}
+        </div>
+      </div>
+    `;
+  }
+}
+
+function activeFilterPillsHtml() {
+  const pills = [];
+  if (state.status) pills.push(`<button class="active-pill" data-status-filter="" type="button">상태: ${esc(STAGE_LABELS[state.status] || state.status)} <span aria-hidden="true">×</span></button>`);
+  if (state.project) pills.push(`<button class="active-pill" data-project="" type="button">프로젝트: ${esc(state.project === "__none__" ? "미지정" : state.project)} <span aria-hidden="true">×</span></button>`);
+  if (state.agent) {
+    const label = state.agent === "__none__" ? "미지정" : agentInfo(state.agent).name;
+    pills.push(`<button class="active-pill" data-agent="" type="button">담당: ${esc(label)} <span aria-hidden="true">×</span></button>`);
+  }
+  if (pills.length > 1) {
+    pills.push(`<button class="active-pill active-pill-reset" id="clear-all-filters" type="button">모두 해제</button>`);
+  }
+  return pills.join("");
+}
+
+function renderListHeader() {
+  const pillsEl = $("#list-active-pills");
+  if (pillsEl) pillsEl.innerHTML = activeFilterPillsHtml();
+  const sortEl = $("#list-sort");
+  if (sortEl) sortEl.value = state.listSort;
+  const dirEl = $("#list-dir");
+  if (dirEl) dirEl.textContent = state.listDir === "desc" ? "최신순 ↓" : "오래된순 ↑";
+}
+
+function renderListRow(issue) {
+  const t = splitTitle(issue.title);
+  const kind = issue.kind || "task";
+  const proj = issue.project ? `<span class="pill pill-project">${esc(issue.project)}</span>` : `<span class="list-muted">—</span>`;
+  const prio = issue.priority === "high" ? `<span class="pill pill-prio-high">긴급</span>` : "";
+  const kindTag = kind !== "task" ? `<span class="pill pill-kind-neutral">${esc(KIND_LABELS[kind] || kind)}</span>` : "";
+  const who = issue.claimed_by
+    ? agentPill(issue.claimed_by, "list-ava")
+    : `<span class="list-muted">미지정</span>`;
+  return `<tr class="list-row" data-id="${issue.id}" tabindex="0" role="button" aria-label="#${issue.id} ${esc(t.text)}">
+    <td class="col-no"><span class="issue-no">#${issue.id}</span></td>
+    <td class="col-title">
+      <div class="list-title-cell">
+        <span class="list-title-text">${esc(t.text)}</span>
+        ${prio}${kindTag}
+      </div>
+    </td>
+    <td class="col-proj">${proj}</td>
+    <td class="col-stat"><span class="list-status"><span class="status-dot st-${esc(issue.status)}"></span>${esc(STAGE_LABELS[issue.status] || issue.status)}</span></td>
+    <td class="col-who">${who}</td>
+    <td class="col-time" title="${esc(when(issue.updated_at))}">${ago(issue.updated_at)}</td>
+  </tr>`;
 }
 
 async function loadList() {
   const request = ++listRequest;
-  const query = new URLSearchParams({ page: listPageNumber, status: $("#list-status").value,
-    assignee: $("#list-assignee").value, label: $("#list-label").value, sort: $("#list-sort").value });
+  const params = new URLSearchParams({
+    page: String(listPageNumber),
+    per_page: "25",
+    sort: state.listSort,
+    direction: state.listDir,
+  });
+  if (state.status) params.set("status", state.status);
+  if (state.agent) params.set("assignee", state.agent);
+  if (state.project && state.project !== "__none__") params.set("label", `project:${state.project}`);
   try {
-    const result = await api("/api/yard/list?" + query);
-    if (request !== listRequest || !listMode) return;
-    $("#list-items").innerHTML = result.issues.map(renderCard).join("");
-    $("#list-page").textContent = `${result.page} / ${Math.max(1, Math.ceil(result.total / result.per_page))}`;
-    $("#list-prev").disabled = result.page <= 1;
-    $("#list-next").disabled = result.page * result.per_page >= result.total;
+    const result = await api("/api/yard/list?" + params);
+    if (request !== listRequest || state.view !== "list") return;
+    let rows = result.issues || [];
+    if (state.project === "__none__") rows = rows.filter(i => !i.project);
+    if (state.query) {
+      const q = state.query.toLowerCase();
+      rows = rows.filter(i => `${i.id} ${i.title} ${i.project || ""}`.toLowerCase().includes(q));
+    }
+    const tbody = $("#list-items");
+    if (tbody) {
+      tbody.innerHTML = rows.length
+        ? rows.map(renderListRow).join("")
+        : `<tr><td colspan="6" class="list-empty">조건에 맞는 일감이 없습니다.</td></tr>`;
+    }
+    const total = result.total || 0;
+    const totalPages = Math.max(1, Math.ceil(total / (result.per_page || 25)));
+    const start = total ? (result.page - 1) * result.per_page + 1 : 0;
+    const end = Math.min(total, result.page * result.per_page);
+    const totalEl = $("#list-total");
+    if (totalEl) totalEl.textContent = `${total}건`;
+    const rangeEl = $("#list-range");
+    if (rangeEl) rangeEl.textContent = total ? `${start}–${end} / 총 ${total}건` : "0건";
+    const pageEl = $("#list-page");
+    if (pageEl) pageEl.textContent = `${result.page} / ${totalPages}`;
+    const prevEl = $("#list-prev");
+    if (prevEl) prevEl.disabled = result.page <= 1;
+    const nextEl = $("#list-next");
+    if (nextEl) nextEl.disabled = result.page * result.per_page >= total;
   } catch (e) { toast(e.message, "err"); }
+}
+
+function formatDuration(secs) {
+  if (secs === null || secs === undefined || Number.isNaN(secs)) return "—";
+  if (secs < 3600) return `${Math.max(1, Math.round(secs / 60))}분`;
+  const hours = secs / 3600;
+  if (hours < 48) return `${hours.toFixed(1).replace(/\.0$/, "")}시간`;
+  return `${(hours / 24).toFixed(1).replace(/\.0$/, "")}일`;
+}
+
+function renderStatistics() {
+  const el = $("#yard-statistics");
+  if (!el) return;
+  const statsList = state.yard.statistics || [];
+  const summary = state.yard.summary || { projects: {}, assignees: {}, statuses: {}, rooms: [] };
+  const active = statsList.find(s => s.days === state.statsDays) || statsList[0] || {
+    days: 30, opened: 0, closed: 0, throughput: {}, average_seconds: null,
+  };
+  const inProgressNow = summary.statuses.in_progress || 0;
+  const openNow = summary.statuses.open || 0;
+  const maxTrend = Math.max(1, ...statsList.flatMap(s => [s.opened, s.closed, inProgressNow]));
+
+  const throughputEntries = Object.entries(active.throughput || {})
+    .sort((a, b) => (a[0] === "__none__" ? 1 : b[0] === "__none__" ? -1 : b[1] - a[1]));
+  const maxThroughput = Math.max(1, ...throughputEntries.map(([, n]) => n));
+
+  const projectEntries = Object.entries(summary.projects || {})
+    .sort((a, b) => (a[0] === "__none__" ? 1 : b[0] === "__none__" ? -1 : b[1] - a[1]))
+    .slice(0, 8);
+  const maxProject = Math.max(1, ...projectEntries.map(([, n]) => n));
+
+  el.innerHTML = `
+    <div class="stats-head">
+      <div>
+        <h2 class="section-title">마당 통계</h2>
+        <p class="stats-sub">최근 ${active.days}일 기준 · GitHub 이슈 스냅샷 집계 (추가 API 호출 없음)</p>
+      </div>
+      <div class="stats-period-tabs" role="tablist" aria-label="통계 기간">
+        ${statsList.map(s => `<button class="period-tab ${s.days === active.days ? "on" : ""}" data-stats-days="${s.days}" type="button" role="tab" aria-selected="${s.days === active.days}">${s.days}일</button>`).join("")}
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <article class="kpi-card">
+        <span class="kpi-label">신규 열림 (${active.days}일)</span>
+        <strong class="kpi-value">${active.opened}</strong>
+        <span class="kpi-meta">현재 대기 ${openNow}건</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">진행 중 (현재)</span>
+        <strong class="kpi-value">${inProgressNow}</strong>
+        <span class="kpi-meta">활성 보드 기준</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">닫힘 · 완료 (${active.days}일)</span>
+        <strong class="kpi-value">${active.closed}</strong>
+        <span class="kpi-meta">누적 완료 ${summary.statuses.closed || 0}건</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">평균 처리 시간</span>
+        <strong class="kpi-value">${formatDuration(active.average_seconds)}</strong>
+        <span class="kpi-meta">생성 → 완료 평균</span>
+      </article>
+    </div>
+
+    <div class="stats-grid">
+      <section class="stats-card">
+        <header class="stats-card-head">
+          <h3>기간별 열림 · 진행 · 닫힘 추이</h3>
+          <div class="stats-legend">
+            <span><i class="legend-dot dot-open"></i>열림</span>
+            <span><i class="legend-dot dot-prog"></i>진행</span>
+            <span><i class="legend-dot dot-closed"></i>닫힘</span>
+          </div>
+        </header>
+        <div class="trend-list">
+          ${statsList.map(s => `
+            <div class="trend-row ${s.days === active.days ? "is-selected" : ""}">
+              <div class="trend-label">최근 ${s.days}일</div>
+              <div class="trend-bars">
+                <div class="mini-bar-row">
+                  <span class="mini-bar-tag">열림</span>
+                  <div class="mini-bar-track"><div class="mini-bar-fill fill-open" style="width:${Math.round((s.opened / maxTrend) * 100)}%"></div></div>
+                  <span class="mini-bar-num">${s.opened}</span>
+                </div>
+                <div class="mini-bar-row">
+                  <span class="mini-bar-tag">진행</span>
+                  <div class="mini-bar-track"><div class="mini-bar-fill fill-prog" style="width:${Math.round((inProgressNow / maxTrend) * 100)}%"></div></div>
+                  <span class="mini-bar-num">${inProgressNow}</span>
+                </div>
+                <div class="mini-bar-row">
+                  <span class="mini-bar-tag">닫힘</span>
+                  <div class="mini-bar-track"><div class="mini-bar-fill fill-closed" style="width:${Math.round((s.closed / maxTrend) * 100)}%"></div></div>
+                  <span class="mini-bar-num">${s.closed}</span>
+                </div>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </section>
+
+      <section class="stats-card">
+        <header class="stats-card-head">
+          <h3>담당자별 처리량 (${active.days}일)</h3>
+          <span class="stats-card-meta">총 ${active.closed}건 완료</span>
+        </header>
+        <div class="bar-list">
+          ${throughputEntries.length ? throughputEntries.map(([id, cnt]) => {
+            const label = id === "__none__"
+              ? `<span class="ava-initial ava-none">–</span><span>미지정</span>`
+              : `${agentIconSmall(agentInfo(id))}<span>${esc(agentInfo(id).name)}</span>`;
+            return `<div class="bar-row">
+              <div class="bar-name">${label}</div>
+              <div class="mini-bar-track"><div class="mini-bar-fill fill-closed" style="width:${Math.round((cnt / maxThroughput) * 100)}%"></div></div>
+              <span class="mini-bar-num">${cnt}건</span>
+            </div>`;
+          }).join("") : `<p class="sb-empty">기간 내 완료 기록이 없습니다.</p>`}
+        </div>
+      </section>
+    </div>
+
+    <section class="stats-card stats-card-wide">
+      <header class="stats-card-head">
+        <h3>프로젝트별 전체 분포</h3>
+        <span class="stats-card-meta">상위 ${projectEntries.length}개</span>
+      </header>
+      <div class="bar-list bar-list-2col">
+        ${projectEntries.map(([proj, cnt]) => `
+          <div class="bar-row">
+            <div class="bar-name"><span class="pill pill-project">${esc(proj === "__none__" ? "미지정" : proj)}</span></div>
+            <div class="mini-bar-track"><div class="mini-bar-fill fill-open" style="width:${Math.round((cnt / maxProject) * 100)}%"></div></div>
+            <span class="mini-bar-num">${cnt}건</span>
+          </div>
+        `).join("")}
+      </div>
+    </section>
+  `;
 }
 
 async function issueDetail(id) {
@@ -613,16 +1002,23 @@ function renderAuth() {
 }
 
 function renderModeTabs() {
-  document.querySelectorAll(".mode-tab").forEach(btn => {
-    btn.classList.toggle("on", btn.dataset.view === state.view);
-  });
-  const activeBoard = boardIssues().filter(i => i.status !== "closed" && i.status !== "cancelled").length;
+  if (document.querySelectorAll) {
+    document.querySelectorAll(".mode-tab").forEach(btn => {
+      btn.classList.toggle("on", btn.dataset.view === state.view);
+    });
+  }
+  const allBoard = boardIssues();
+  const activeBoard = allBoard.filter(i => i.status !== "closed" && i.status !== "cancelled").length;
   const boardBadge = $("#board-badge");
   if (boardBadge) boardBadge.textContent = String(activeBoard);
-  const activeEditorial = editorialIssues().filter(i => i.status !== "closed").length;
-  $("#editorial-badge").textContent = String(activeEditorial);
-  const rooms = chatRooms();
-  $("#lounge-badge").textContent = String(rooms.length);
+  const listBadge = $("#list-badge");
+  if (listBadge) listBadge.textContent = String(allBoard.length);
+  const editorialBadge = $("#editorial-badge");
+  if (editorialBadge) {
+    editorialBadge.textContent = String(editorialIssues().filter(i => i.status !== "closed").length);
+  }
+  const loungeBadge = $("#lounge-badge");
+  if (loungeBadge) loungeBadge.textContent = String(chatRooms().length);
   const agentsBadge = $("#agents-badge");
   if (agentsBadge) {
     agentsBadge.textContent = String(summarizeAgents(state.yard).filter(r => r.presence === "live").length);
@@ -631,45 +1027,26 @@ function renderModeTabs() {
 
 function renderFilters() {
   const issues = boardIssues();
-  const active = issues.filter(i => i.status !== "closed" && i.status !== "cancelled");
-
-  const projects = Array.from(new Set(active.map(i => i.project).filter(Boolean))).sort();
-  const unassignedCount = active.filter(i => !i.project).length;
-  if (state.project && state.project !== "__none__" && !projects.includes(state.project)) state.project = null;
-  if (state.project === "__none__" && unassignedCount === 0) state.project = null;
-  $("#project-filters").innerHTML = [
-    `<button class="chip ${state.project ? "" : "on"}" data-project="">전체 <span class="chip-count">${active.length}</span></button>`,
-    ...projects.map(p => {
-      const cnt = active.filter(i => i.project === p).length;
-      return `<button class="chip ${state.project === p ? "on" : ""}" data-project="${esc(p)}">${esc(p)} <span class="chip-count">${cnt}</span></button>`;
-    }),
-    ...(unassignedCount > 0
-      ? [`<button class="chip ${state.project === "__none__" ? "on" : ""}" data-project="__none__">미지정 <span class="chip-count">${unassignedCount}</span></button>`]
-      : []),
-  ].join("");
-
-  $("#agent-filters").innerHTML = [
-    `<button class="chip ${state.agent ? "" : "on"}" data-agent="">전체</button>`,
-    ...state.yard.agents.map(base => {
-      const a = agentInfo(base.id);
-      const cnt = active.filter(i => i.to.includes(a.id) || i.to.includes("all")).length;
-      return `<button class="chip ${state.agent === a.id ? "on" : ""}" data-agent="${esc(a.id)}">${agentIconSmall(a)}${esc(a.name)} <span class="chip-count">${cnt}</span></button>`;
-    }),
-  ].join("");
-
   const kinds = (state.yard.kinds || []).filter(k => k.id !== "chat" && k.id !== "write");
   if (state.kind === "write" || state.kind === "chat") state.kind = null;
-  $("#kind-filters").innerHTML = [
-    `<button class="chip ${state.kind ? "" : "on"}" data-kind="">전체</button>`,
-    ...kinds.map(k => `<button class="chip ${state.kind === k.id ? "on" : ""}" data-kind="${esc(k.id)}">${esc(k.label)}</button>`),
-  ].join("");
+  const kindEl = $("#kind-filters");
+  if (kindEl) {
+    kindEl.innerHTML = [
+      `<button class="chip ${state.kind ? "" : "on"}" data-kind="">전체</button>`,
+      ...kinds.map(k => `<button class="chip ${state.kind === k.id ? "on" : ""}" data-kind="${esc(k.id)}">${esc(k.label)}</button>`),
+    ].join("");
+  }
+  const pillsEl = $("#active-filter-pills");
+  if (pillsEl) pillsEl.innerHTML = activeFilterPillsHtml();
 
   const cancelledCount = issues.filter(i => i.status === "cancelled" && matchesFilters(i)).length;
   const toggleBtn = $("#toggle-cancelled");
-  toggleBtn.classList.toggle("on", state.showCancelled);
-  toggleBtn.textContent = state.showCancelled
-    ? `취소됨 표시 중 (${cancelledCount})`
-    : `취소됨 (${cancelledCount})`;
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("on", state.showCancelled);
+    toggleBtn.textContent = state.showCancelled
+      ? `취소됨 표시 중 (${cancelledCount})`
+      : `취소됨 (${cancelledCount})`;
+  }
 }
 
 function renderCard(issue) {
@@ -1129,16 +1506,47 @@ let pendingUploadTarget = null;
 
 document.addEventListener("change", e => {
   if (AUTHOR_SELECTORS.includes(`#${e.target.id}`)) rememberAuthor(e.target.value);
-  if (["list-status", "list-assignee", "list-label", "list-sort"].includes(e.target.id)) {
+  if (e.target.id === "list-sort") {
+    state.listSort = e.target.value === "created" ? "created" : "updated";
     listPageNumber = 1;
     loadList();
   }
 });
 
 document.addEventListener("click", async e => {
-  if (e.target.closest("#toggle-list")) {
-    listMode = !listMode;
-    renderYardData();
+  const layoutBtn = e.target.closest("[data-layout-opt]");
+  if (layoutBtn) {
+    state.layout = layoutBtn.dataset.layoutOpt === "b" ? "b" : "a";
+    state.sidebarCollapsed = state.layout === "b";
+    applyLayoutState();
+    return;
+  }
+  if (e.target.closest("#sidebar-toggle")) {
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    applyLayoutState();
+    return;
+  }
+  if (e.target.closest("#sidebar-open")) {
+    state.mobileSidebarOpen = true;
+    applyLayoutState();
+    return;
+  }
+  if (e.target.closest("#sidebar-close") || e.target.id === "sidebar-veil") {
+    state.mobileSidebarOpen = false;
+    applyLayoutState();
+    return;
+  }
+  const expandRail = e.target.closest("[data-expand-sidebar]");
+  if (expandRail) {
+    state.sidebarCollapsed = false;
+    applyLayoutState();
+    return;
+  }
+  if (e.target.closest("#list-dir")) {
+    state.listDir = state.listDir === "desc" ? "asc" : "desc";
+    listPageNumber = 1;
+    renderListHeader();
+    await loadList();
     return;
   }
   if (e.target.closest("#list-prev") || e.target.closest("#list-next")) {
@@ -1146,8 +1554,30 @@ document.addEventListener("click", async e => {
     await loadList();
     return;
   }
-  const summaryRoom = e.target.closest("#yard-summary [data-id]");
-  if (summaryRoom) { await openIssue(Number(summaryRoom.dataset.id)); return; }
+  const periodBtn = e.target.closest("[data-stats-days]");
+  if (periodBtn) {
+    state.statsDays = Number(periodBtn.dataset.statsDays) || 30;
+    renderStatistics();
+    return;
+  }
+  const sbRoom = e.target.closest("[data-sidebar-room]");
+  if (sbRoom) {
+    state.view = "lounge";
+    state.loungeId = Number(sbRoom.dataset.sidebarRoom);
+    state.mobileSidebarOpen = false;
+    saveView("lounge");
+    if (state.openId == null && typeof history !== "undefined") history.replaceState(null, "", "#/lounge");
+    render();
+    return;
+  }
+  if (e.target.closest("#clear-all-filters")) {
+    state.status = null;
+    state.project = null;
+    state.agent = null;
+    listPageNumber = 1;
+    render();
+    return;
+  }
   const upBtn = e.target.closest("[data-upload-target]");
   if (upBtn) {
     pendingUploadTarget = upBtn.dataset.uploadTarget;
@@ -1157,11 +1587,12 @@ document.addEventListener("click", async e => {
     return;
   }
 
-  const tab = e.target.closest(".mode-tab");
+  const tab = e.target.closest(".mode-tab, .sb-nav-item");
   if (tab) {
     state.view = tab.dataset.view;
+    state.mobileSidebarOpen = false;
     saveView(state.view);
-    if (state.openId == null) history.replaceState(null, "", `#/${state.view}`);
+    if (state.openId == null && typeof history !== "undefined") history.replaceState(null, "", `#/${state.view}`);
     render();
     return;
   }
@@ -1213,11 +1644,37 @@ document.addEventListener("click", async e => {
     return;
   }
 
+  const stFilter = e.target.closest("[data-status-filter]");
+  if (stFilter) {
+    const next = stFilter.dataset.statusFilter || null;
+    state.status = state.status === next ? null : next;
+    if (state.status === "cancelled") state.showCancelled = true;
+    listPageNumber = 1;
+    state.mobileSidebarOpen = false;
+    if (state.view !== "board" && state.view !== "list") state.view = "list";
+    render();
+    return;
+  }
+
   const proj = e.target.closest("[data-project]");
-  if (proj) { state.project = proj.dataset.project || null; render(); return; }
+  if (proj) {
+    state.project = proj.dataset.project || null;
+    listPageNumber = 1;
+    state.mobileSidebarOpen = false;
+    if (state.view !== "board" && state.view !== "list") state.view = "list";
+    render();
+    return;
+  }
 
   const ag = e.target.closest("[data-agent]");
-  if (ag) { state.agent = ag.dataset.agent || null; render(); return; }
+  if (ag) {
+    state.agent = ag.dataset.agent || null;
+    listPageNumber = 1;
+    state.mobileSidebarOpen = false;
+    if (!["board", "list", "editorial"].includes(state.view)) state.view = "list";
+    render();
+    return;
+  }
 
   const kd = e.target.closest("[data-kind]");
   if (kd) { state.kind = kd.dataset.kind || null; render(); return; }
@@ -1238,17 +1695,19 @@ document.addEventListener("click", async e => {
     e.preventDefault();
     state.view = "board";
     saveView("board");
-    history.replaceState(null, "", "#/board");
+    if (typeof history !== "undefined") history.replaceState(null, "", "#/board");
     state.project = null;
     state.agent = null;
+    state.status = null;
     state.kind = null;
     state.query = "";
+    listPageNumber = 1;
     $("#search-input").value = "";
     render();
     return;
   }
 
-  const card = e.target.closest(".card");
+  const card = e.target.closest(".card, .list-row");
   if (card) { openIssue(Number(card.dataset.id)); return; }
 
   if (e.target.closest("#drawer-close") || e.target.id === "veil") {
@@ -1678,6 +2137,8 @@ $("#logout-btn").addEventListener("click", async () => {
 $("#search-input").addEventListener("input", e => {
   state.query = e.target.value.trim();
   if (state.view === "board") renderBoard();
+  else if (state.view === "list") loadList();
+  else if (state.view === "editorial") renderEditorial();
 });
 
 $("#refresh-btn").addEventListener("click", () => load());
@@ -1691,7 +2152,15 @@ document.addEventListener("keydown", e => {
     openEditor(e.target.dataset.editAgent);
     return;
   }
-  if (e.key === "Escape" && state.openId != null) closeIssue();
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches(".list-row")) {
+    e.preventDefault();
+    openIssue(Number(e.target.dataset.id));
+    return;
+  }
+  if (e.key === "Escape") {
+    if (state.openId != null) { closeIssue(); return; }
+    if (state.mobileSidebarOpen) { state.mobileSidebarOpen = false; applyLayoutState(); return; }
+  }
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
     if (e.target.id === "note-body") {
       e.preventDefault();
@@ -1710,7 +2179,7 @@ function fromHash() {
   if (location.hash === "#/settings") {
     history.replaceState(null, "", "#/agents");
   }
-  if (location.hash === "#/editorial" || location.hash === "#/lounge" || location.hash === "#/board" || location.hash === "#/agents") {
+  if (location.hash && location.hash.startsWith("#/") && VALID_VIEWS.includes(location.hash.slice(2))) {
     const view = location.hash.slice(2);
     if (state.view === view) return;
     state.view = view;
