@@ -65,6 +65,40 @@ const state = {
 
 const $ = (s, el = document) => el.querySelector(s);
 
+const AUTHOR_KEY = "madang_author_v1";
+const AUTHOR_SELECTORS = ["#leave-from", "#note-author", "#lounge-author"];
+const rememberedAuthors = new Map();
+
+function authorStorageKey() {
+  return `${AUTHOR_KEY}:${state.yard?.auth?.user || ""}`;
+}
+
+function validAuthor(id) {
+  return id !== "all" && state.yard?.agents.some(a => a.id === id);
+}
+
+function defaultAuthor() {
+  const key = authorStorageKey();
+  let saved = rememberedAuthors.get(key);
+  if (!saved) {
+    try { saved = localStorage.getItem(key); } catch {}
+  }
+  if (validAuthor(saved)) return saved;
+  const user = state.yard?.auth?.user;
+  return validAuthor(user) ? user : "owner";
+}
+
+function rememberAuthor(author) {
+  if (!validAuthor(author)) return;
+  const key = authorStorageKey();
+  rememberedAuthors.set(key, author);
+  try { localStorage.setItem(key, author); } catch {}
+  for (const selector of AUTHOR_SELECTORS) {
+    const select = $(selector);
+    if (select) select.value = author;
+  }
+}
+
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -803,7 +837,7 @@ async function renderLounge() {
     } catch (_) {}
   }
 
-  const keepAuthor = $("#lounge-author") ? $("#lounge-author").value : "owner";
+  const keepAuthor = defaultAuthor();
   const keepDraft = $("#lounge-body") ? $("#lounge-body").value : "";
   const t = splitTitle(activeRoom.title);
   const agentOptions = selected => state.yard.agents
@@ -900,7 +934,7 @@ async function renderDrawer(id, fetchFresh = false) {
   }
   const t = splitTitle(issue.title);
   const kind = issue.kind || "task";
-  const keepAuthor = $("#note-author") ? $("#note-author").value : "owner";
+  const keepAuthor = defaultAuthor();
   const keepActor = $("#move-actor") ? $("#move-actor").value : "owner";
   const keepDraft = $("#note-body") ? $("#note-body").value : "";
   const canDone = issue.next.some(n => n.status === "done");
@@ -1002,10 +1036,11 @@ function openLeave(prefill = {}) {
   const suggestions = Array.from(new Set([...(y.projects || []), ...DEFAULT_PROJECTS])).sort();
   $("#project-suggestions").innerHTML = suggestions.map(p => `<option value="${esc(p)}">`).join("");
 
+  const author = defaultAuthor();
   $("#leave-from").innerHTML = y.agents
     .map(base => {
       const a = agentInfo(base.id);
-      return `<option value="${esc(a.id)}" ${a.id === "owner" ? "selected" : ""}>${esc(a.name)} (${esc(a.role)})</option>`;
+      return `<option value="${esc(a.id)}" ${a.id === author ? "selected" : ""}>${esc(a.name)} (${esc(a.role)})</option>`;
     })
     .join("");
 
@@ -1031,6 +1066,10 @@ function openLeave(prefill = {}) {
 // ---------- 이벤트 ----------
 
 let pendingUploadTarget = null;
+
+document.addEventListener("change", e => {
+  if (AUTHOR_SELECTORS.includes(`#${e.target.id}`)) rememberAuthor(e.target.value);
+});
 
 document.addEventListener("click", async e => {
   const upBtn = e.target.closest("[data-upload-target]");
@@ -1061,7 +1100,7 @@ document.addEventListener("click", async e => {
         body: "모찌·뮤즈·듀엣·모루가 자유롭게 아이디어를 나누는 라운지입니다.",
         kind: "chat",
         priority: "low",
-        from: "owner",
+        from: defaultAuthor(),
         to: ["all"],
       });
       state.loungeId = it.id;

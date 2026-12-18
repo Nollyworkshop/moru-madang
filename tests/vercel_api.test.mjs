@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import handler, {
   clearAuthStateCache,
   clearYardCaches,
@@ -15,6 +17,51 @@ import handler, {
   verifyUploadSignature,
 } from "../api/index.mjs";
 import { issueArea } from "../api/_issue-area.mjs";
+
+test("web author selection persists across posts, comments, lounge and reload", async () => {
+  const source = readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const storage = new Map();
+  const agents = ["owner", "bird", "muse"].map(id => ({ id, name: id, role: "" }));
+  const issue = { id: 1, title: "room", kind: "chat", status: "open", from: "owner",
+    to: ["bird"], comments: [], next: [], labels: [], updated_at: 1 };
+  function browser(user) {
+    const elements = new Map();
+    const listeners = new Map();
+    const element = selector => {
+      if (!elements.has(selector)) elements.set(selector, {
+        value: "", addEventListener() {}, reset() {}, showModal() {}, focus() {},
+      });
+      return elements.get(selector);
+    };
+    const context = {
+      document: { querySelector: element, addEventListener: (type, fn) => listeners.set(type, fn) },
+      window: { addEventListener() {} }, location: { hash: "" }, setInterval() {},
+      localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+      fetch: () => new Promise(() => {}),
+      fixture: { agents, issues: [issue], auth: { user } },
+    };
+    const app = runInNewContext(`${source}\nstate.yard = fixture; ({ defaultAuthor, openLeave, renderDrawer, renderLounge })`, context);
+    return { app, element, select: (id, value) => listeners.get("change")({ target: { id, value } }) };
+  }
+  const first = browser("owner");
+  assert.equal(first.app.defaultAuthor(), "owner");
+  first.select("leave-from", "bird");
+  assert.equal(first.element("#note-author").value, "bird");
+  assert.equal(first.element("#lounge-author").value, "bird");
+  const reloaded = browser("owner");
+  reloaded.app.openLeave();
+  assert.match(reloaded.element("#leave-from").innerHTML, /value="bird" selected/);
+  await reloaded.app.renderDrawer(1);
+  assert.match(reloaded.element("#drawer-body").innerHTML, /id="note-author">[^]*?value="bird" selected/);
+  await reloaded.app.renderLounge();
+  assert.match(reloaded.element("#lounge").innerHTML, /id="lounge-author">[^]*?value="bird" selected/);
+  assert.equal(browser("bird").app.defaultAuthor(), "bird");
+  assert.equal(browser("muse").app.defaultAuthor(), "muse");
+  reloaded.select("note-author", "all");
+  assert.equal(reloaded.app.defaultAuthor(), "bird");
+  reloaded.select("lounge-author", "owner");
+  assert.equal(browser("owner").app.defaultAuthor(), "owner");
+});
 
 function mockRes() {
   const headers = {};
