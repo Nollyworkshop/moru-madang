@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>모루 마당</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/yard.css?v=20261218b">
+<link rel="stylesheet" href="/assets/yard.css?v=20261218c">
 </head>
-<body data-layout="a">
+<body>
 <header class="topbar">
   <div class="topbar-left">
     <button class="icon-btn mobile-menu-btn" id="sidebar-open" type="button" aria-label="사이드바 열기" aria-controls="yard-sidebar" aria-expanded="false">
@@ -33,10 +33,6 @@
     <span class="source-pill" id="source-pill">로컬</span>
   </div>
   <div class="topbar-right">
-    <div class="layout-switch" role="group" aria-label="사이드바 배치안 전환">
-      <button class="layout-opt on" data-layout-opt="a" type="button" title="A안: 고정 사이드바">A 고정</button>
-      <button class="layout-opt" data-layout-opt="b" type="button" title="B안: 접히는 아이콘 사이드바">B 접힘</button>
-    </div>
     <label class="search-wrap" aria-label="검색">
       <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
         <circle cx="9" cy="9" r="6"/><path d="M13.5 13.5L17 17" stroke-linecap="round"/>
@@ -60,17 +56,11 @@
   <aside class="sidebar" id="yard-sidebar" aria-label="마당 탐색 및 필터">
     <div class="sidebar-head">
       <span class="sidebar-head-title">탐색</span>
-      <button class="icon-btn sidebar-toggle-btn" id="sidebar-toggle" type="button" title="사이드바 펼치기/접기" aria-label="사이드바 펼치기/접기" aria-expanded="false">
-        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/>
-        </svg>
-      </button>
       <button class="icon-btn sidebar-close-btn" id="sidebar-close" type="button" aria-label="사이드바 닫기">×</button>
     </div>
 
     <div class="sidebar-scroll">
       <nav class="sb-nav" id="sidebar-nav" aria-label="보기 전환"></nav>
-      <div class="sb-rail-actions" id="sidebar-rail-actions"></div>
       <div class="sb-sections" id="sidebar-filters"></div>
       <div class="sb-sections sb-rooms" id="sidebar-rooms"></div>
     </div>

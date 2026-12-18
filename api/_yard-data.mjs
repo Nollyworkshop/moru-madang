@@ -37,17 +37,58 @@ function listPage(issues, query) {
     issues: rows.slice((page - 1) * pageSize, page * pageSize).map(compactRow) };
 }
 
+function toUnixSeconds(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value > 1e12 ? Math.floor(value / 1000) : Math.floor(value);
+  }
+  if (typeof value === "string" && value.trim()) {
+    const num = Number(value);
+    if (Number.isFinite(num)) return num > 1e12 ? Math.floor(num / 1000) : Math.floor(num);
+    const ms = Date.parse(value);
+    if (Number.isFinite(ms)) return Math.floor(ms / 1000);
+  }
+  return 0;
+}
+
 function yardStatistics(issues, now = Math.floor(Date.now() / 1000)) {
+  const nowSec = toUnixSeconds(now) || Math.floor(Date.now() / 1000);
   const tickets = issues.filter(i => i.kind !== "chat");
+  let earliestAt = 0;
+  for (const t of tickets) {
+    const c = toUnixSeconds(t.created_at);
+    if (c > 0 && (!earliestAt || c < earliestAt)) earliestAt = c;
+  }
   return [7, 30, 90].map(days => {
-    const start = now - days * 86400;
-    const opened = tickets.filter(i => i.created_at >= start && i.created_at <= now);
-    const closed = tickets.filter(i => i.status === "closed" && i.closed_at >= start && i.closed_at <= now);
-    const durations = closed.filter(i => i.created_at > 0 && i.closed_at >= i.created_at);
-    return { days, opened: opened.length, closed: closed.length,
+    const start = nowSec - days * 86400;
+    const opened = tickets.filter(i => {
+      const c = toUnixSeconds(i.created_at);
+      return c >= start && c <= nowSec;
+    });
+    const inProgress = tickets.filter(i => {
+      if (i.status !== "in_progress") return false;
+      const t = toUnixSeconds(i.updated_at) || toUnixSeconds(i.created_at);
+      return t >= start && t <= nowSec;
+    });
+    const closed = tickets.filter(i => {
+      if (i.status !== "closed") return false;
+      const cl = toUnixSeconds(i.closed_at) || toUnixSeconds(i.updated_at);
+      return cl >= start && cl <= nowSec;
+    });
+    const durations = closed
+      .map(i => ({ created: toUnixSeconds(i.created_at), closed: toUnixSeconds(i.closed_at) || toUnixSeconds(i.updated_at) }))
+      .filter(d => d.created > 0 && d.closed >= d.created);
+    return {
+      days,
+      opened: opened.length,
+      in_progress: inProgress.length,
+      closed: closed.length,
+      earliest_at: earliestAt || null,
       throughput: countBy(closed, i => i.claimed_by),
+      projects: countBy(opened, i => i.project),
       average_seconds: durations.length
-        ? durations.reduce((sum, i) => sum + i.closed_at - i.created_at, 0) / durations.length : null };
+        ? durations.reduce((sum, d) => sum + d.closed - d.created, 0) / durations.length
+        : null,
+    };
   });
 }
 

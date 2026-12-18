@@ -48,29 +48,9 @@ function loadSavedView() {
 function saveView(v) {
   try { localStorage.setItem(VIEW_KEY, v); } catch {}
 }
-function loadInitialLayout() {
-  try {
-    const params = new URLSearchParams(location.search || "");
-    const q = params.get("layout");
-    if (q === "a" || q === "b") return q;
-  } catch {}
-  return "a";
-}
-function loadInitialCollapsed(layout) {
-  if (layout !== "b") return false;
-  try {
-    const params = new URLSearchParams(location.search || "");
-    if (params.get("expanded") === "1") return false;
-  } catch {}
-  return true;
-}
-
-const initialLayout = loadInitialLayout();
 const state = {
   yard: null,
   view: loadSavedView(), // "board" | "list" | "stats" | "editorial" | "lounge" | "agents"
-  layout: initialLayout, // "a" (fixed) | "b" (collapsible icon rail)
-  sidebarCollapsed: loadInitialCollapsed(initialLayout),
   mobileSidebarOpen: false,
   project: null,
   agent: null,
@@ -372,9 +352,42 @@ function agentOptionsHtml(selected) {
     .join("");
 }
 
+function avatarImgFallback(src, alt, initial, color, imgClass, fallbackClass, imgStyle = "") {
+  const styleAttr = imgStyle ? ` style="${imgStyle}"` : "";
+  return `<span class="ava-img-wrap"><img class="${imgClass}"${styleAttr} src="${esc(src)}" alt="${esc(alt)}" data-avatar-img="1" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false"><span class="${fallbackClass}" style="--c:${color}" data-avatar-fallback="1" hidden>${esc(initial)}</span></span>`;
+}
+
+function revealBrokenAvatar(img) {
+  if (!img || !img.dataset || img.dataset.avatarImg !== "1") return;
+  img.hidden = true;
+  const fallback = img.nextElementSibling;
+  if (fallback && fallback.dataset && fallback.dataset.avatarFallback === "1") {
+    fallback.hidden = false;
+  }
+  const circle = img.closest ? img.closest(".ava-circle") : null;
+  if (circle && circle.classList) circle.classList.remove("is-moru");
+}
+
+function sweepBrokenAvatars() {
+  if (typeof document === "undefined" || !document.querySelectorAll) return;
+  document.querySelectorAll('img[data-avatar-img="1"]').forEach(img => {
+    if (img.complete && img.naturalWidth === 0) revealBrokenAvatar(img);
+  });
+}
+
+if (typeof document !== "undefined" && document.addEventListener) {
+  document.addEventListener("error", e => {
+    const img = e.target;
+    if (img && img.tagName === "IMG" && img.dataset && img.dataset.avatarImg === "1") {
+      revealBrokenAvatar(img);
+    }
+  }, true);
+}
+
 function renderBrand() {
   const ep = effectivePrefs();
   const name = ep.brandName || "모루 마당";
+  const initial = (name || "마").slice(0, 1);
   const elName = $("#brand-name");
   if (elName) elName.textContent = name;
   document.title = name;
@@ -382,19 +395,19 @@ function renderBrand() {
   if (elAva) {
     const av = ep.brandAvatar || "mo";
     if (av === "mo") elAva.innerHTML = `<img class="brand-mo" src="/assets/mo.png" alt="${esc(name)}">`;
-    else if (isAvatarUrl(av)) elAva.innerHTML = `<img class="brand-mo" style="border-radius:50%;object-fit:cover" src="${esc(av)}" alt="${esc(name)}">`;
+    else if (isAvatarUrl(av)) elAva.innerHTML = avatarImgFallback(av, name, initial, "#18181b", "brand-mo", "brand-initial", "border-radius:50%;object-fit:cover");
     else elAva.innerHTML = `<span>${esc(av)}</span>`;
   }
 }
 
 function agentIconSmall(a) {
-  const initial = esc((a.name || "?").slice(0, 1));
+  const initial = (a.name || "?").slice(0, 1);
   if (a.avatar === "mo") return `<img class="ava-mo" src="/assets/mo.png" alt="${esc(a.name)}">`;
   if (isAvatarUrl(a.avatar)) {
-    return `<span class="ava-img-wrap"><img class="ava-mo" src="${esc(a.avatar)}" alt="${esc(a.name)}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="ava-initial" style="--c:${a.color}" hidden>${initial}</span></span>`;
+    return avatarImgFallback(a.avatar, a.name, initial, a.color, "ava-mo", "ava-initial");
   }
   if (a.avatar && a.avatar !== "dot") return `<span class="ava-emoji">${esc(a.avatar)}</span>`;
-  return `<span class="ava-initial" style="--c:${a.color}">${initial}</span>`;
+  return `<span class="ava-initial" style="--c:${a.color}">${esc(initial)}</span>`;
 }
 
 function agentPill(id, extraClass = "") {
@@ -405,16 +418,17 @@ function agentPill(id, extraClass = "") {
 
 function agentCircle(id) {
   const a = agentInfo(id);
+  const initial = (a.name || "?").slice(0, 2);
   if (a.avatar === "mo") {
     return `<span class="ava-circle is-moru" title="${esc(a.name)}"><img src="/assets/mo.png" alt="${esc(a.name)}"></span>`;
   }
   if (isAvatarUrl(a.avatar)) {
-    return `<span class="ava-circle is-moru" title="${esc(a.name)}"><img style="object-fit:cover" src="${esc(a.avatar)}" alt="${esc(a.name)}"></span>`;
+    return `<span class="ava-circle is-moru" style="--c:${a.color}" title="${esc(a.name)} · ${esc(a.role)}"><img style="object-fit:cover" src="${esc(a.avatar)}" alt="${esc(a.name)}" data-avatar-img="1" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false;if(this.parentElement)this.parentElement.classList.remove('is-moru')"><span class="ava-circle-fallback" data-avatar-fallback="1" hidden>${esc(initial)}</span></span>`;
   }
   if (a.avatar && a.avatar !== "dot") {
     return `<span class="ava-circle is-emoji" title="${esc(a.name)}">${esc(a.avatar)}</span>`;
   }
-  return `<span class="ava-circle" style="--c:${a.color}" title="${esc(a.name)} · ${esc(a.role)}">${esc(a.name.slice(0, 2))}</span>`;
+  return `<span class="ava-circle" style="--c:${a.color}" title="${esc(a.name)} · ${esc(a.role)}">${esc(initial)}</span>`;
 }
 
 function recipientsHtml(issue) {
@@ -550,21 +564,11 @@ async function load() {
 
 function applyLayoutState() {
   if (typeof document === "undefined" || !document.body) return;
-  document.body.dataset.layout = state.layout;
-  const collapsed = state.layout === "b" && state.sidebarCollapsed;
-  document.body.dataset.sidebarCollapsed = collapsed ? "true" : "false";
   document.body.dataset.mobileSidebar = state.mobileSidebarOpen ? "open" : "closed";
-  const toggleBtn = $("#sidebar-toggle");
-  if (toggleBtn) toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
   const openBtn = $("#sidebar-open");
   if (openBtn) openBtn.setAttribute("aria-expanded", state.mobileSidebarOpen ? "true" : "false");
   const veil = $("#sidebar-veil");
   if (veil) veil.hidden = !state.mobileSidebarOpen;
-  if (document.querySelectorAll) {
-    document.querySelectorAll("[data-layout-opt]").forEach(btn => {
-      btn.classList.toggle("on", btn.dataset.layoutOpt === state.layout);
-    });
-  }
 }
 
 function render() {
@@ -606,6 +610,7 @@ function render() {
     renderLounge();
   }
   if (state.openId != null) renderDrawer(state.openId, true);
+  sweepBrokenAvatars();
 }
 
 const SB_ICONS = {
@@ -647,21 +652,6 @@ function renderSidebar() {
       <span class="sb-count">${item.count}</span>
     </button>
   `).join("");
-
-  const activeFilterCount = [state.status, state.project, state.agent].filter(Boolean).length;
-  const railEl = $("#sidebar-rail-actions");
-  if (railEl) {
-    railEl.innerHTML = `
-      <button class="sb-rail-btn ${activeFilterCount ? "has-active" : ""}" data-expand-sidebar="filters" type="button" title="필터 펼치기${activeFilterCount ? ` (${activeFilterCount}개 적용 중)` : ""}">
-        <span class="sb-icon">${SB_ICONS.filter}</span>
-        ${activeFilterCount ? `<span class="sb-rail-dot">${activeFilterCount}</span>` : ""}
-      </button>
-      <button class="sb-rail-btn" data-expand-sidebar="rooms" type="button" title="채팅방 ${rooms.length}개">
-        <span class="sb-icon">${SB_ICONS.lounge}</span>
-        <span class="sb-rail-badge">${rooms.length}</span>
-      </button>
-    `;
-  }
 
   const statusOrder = ["open", "in_progress", "closed", "cancelled"];
   const statusItems = statusOrder
@@ -787,7 +777,7 @@ function renderListHeader() {
 function renderListRow(issue) {
   const t = splitTitle(issue.title);
   const kind = issue.kind || "task";
-  const proj = issue.project ? `<span class="pill pill-project">${esc(issue.project)}</span>` : `<span class="list-muted">—</span>`;
+  const proj = issue.project ? `<span class="pill pill-project-subtle">${esc(issue.project)}</span>` : `<span class="list-muted">—</span>`;
   const prio = issue.priority === "high" ? `<span class="pill pill-prio-high">긴급</span>` : "";
   const kindTag = kind !== "task" ? `<span class="pill pill-kind-neutral">${esc(KIND_LABELS[kind] || kind)}</span>` : "";
   const who = issue.claimed_by
@@ -859,133 +849,117 @@ function formatDuration(secs) {
   return `${(hours / 24).toFixed(1).replace(/\.0$/, "")}일`;
 }
 
+function renderStatsTrend(statsList, active, inProgressNow, maxTrend) {
+  return statsList.map(s => {
+    const prog = typeof s.in_progress === "number" ? s.in_progress : inProgressNow;
+    return `
+      <button class="trend-row ${s.days === active.days ? "is-selected" : ""}" data-stats-days="${s.days}" type="button">
+        <div class="trend-label">최근 ${s.days}일</div>
+        <div class="trend-bars">
+          <div class="mini-bar-row">
+            <span class="mini-bar-tag">열림</span>
+            <div class="mini-bar-track"><div class="mini-bar-fill fill-open" style="width:${Math.round((s.opened / maxTrend) * 100)}%"></div></div>
+            <span class="mini-bar-num">${s.opened}</span>
+          </div>
+          <div class="mini-bar-row">
+            <span class="mini-bar-tag">진행</span>
+            <div class="mini-bar-track"><div class="mini-bar-fill fill-prog" style="width:${Math.round((prog / maxTrend) * 100)}%"></div></div>
+            <span class="mini-bar-num">${prog}</span>
+          </div>
+          <div class="mini-bar-row">
+            <span class="mini-bar-tag">닫힘</span>
+            <div class="mini-bar-track"><div class="mini-bar-fill fill-closed" style="width:${Math.round((s.closed / maxTrend) * 100)}%"></div></div>
+            <span class="mini-bar-num">${s.closed}</span>
+          </div>
+        </div>
+      </button>`;
+  }).join("");
+}
+
+function renderStatsThroughput(entries, maxThroughput) {
+  if (!entries.length) return `<p class="sb-empty">기간 내 완료 기록이 없습니다.</p>`;
+  return entries.map(([id, cnt]) => {
+    const label = id === "__none__"
+      ? `<span class="ava-initial ava-none">–</span><span>미지정</span>`
+      : `${agentIconSmall(agentInfo(id))}<span>${esc(agentInfo(id).name)}</span>`;
+    return `<div class="bar-row">
+      <div class="bar-name">${label}</div>
+      <div class="mini-bar-track"><div class="mini-bar-fill fill-closed" style="width:${Math.round((cnt / maxThroughput) * 100)}%"></div></div>
+      <span class="mini-bar-num">${cnt}건</span>
+    </div>`;
+  }).join("");
+}
+
 function renderStatistics() {
   const el = $("#yard-statistics");
   if (!el) return;
   const statsList = state.yard.statistics || [];
   const summary = state.yard.summary || { projects: {}, assignees: {}, statuses: {}, rooms: [] };
   const active = statsList.find(s => s.days === state.statsDays) || statsList[0] || {
-    days: 30, opened: 0, closed: 0, throughput: {}, average_seconds: null,
+    days: 30, opened: 0, in_progress: 0, closed: 0, throughput: {}, projects: {}, average_seconds: null, earliest_at: null,
   };
   const inProgressNow = summary.statuses.in_progress || 0;
+  const activeInProgress = typeof active.in_progress === "number" ? active.in_progress : inProgressNow;
   const openNow = summary.statuses.open || 0;
-  const maxTrend = Math.max(1, ...statsList.flatMap(s => [s.opened, s.closed, inProgressNow]));
-
+  const maxTrend = Math.max(1, ...statsList.flatMap(s => [
+    s.opened || 0,
+    typeof s.in_progress === "number" ? s.in_progress : inProgressNow,
+    s.closed || 0,
+  ]));
   const throughputEntries = Object.entries(active.throughput || {})
     .sort((a, b) => (a[0] === "__none__" ? 1 : b[0] === "__none__" ? -1 : b[1] - a[1]));
   const maxThroughput = Math.max(1, ...throughputEntries.map(([, n]) => n));
-
-  const projectEntries = Object.entries(summary.projects || {})
+  const projectSource = active.projects && Object.keys(active.projects).length ? active.projects : (summary.projects || {});
+  const projectEntries = Object.entries(projectSource)
     .sort((a, b) => (a[0] === "__none__" ? 1 : b[0] === "__none__" ? -1 : b[1] - a[1]))
     .slice(0, 8);
   const maxProject = Math.max(1, ...projectEntries.map(([, n]) => n));
+
+  let historyNote = "";
+  if (active.earliest_at) {
+    const spanDays = Math.max(1, Math.ceil((Math.floor(Date.now() / 1000) - active.earliest_at) / 86400));
+    if (spanDays < active.days) {
+      const startDate = new Date(active.earliest_at * 1000).toISOString().slice(0, 10);
+      historyNote = ` · 첫 기록 ${startDate} (${spanDays}일치 누적)`;
+    }
+  }
 
   el.innerHTML = `
     <div class="stats-head">
       <div>
         <h2 class="section-title">마당 통계</h2>
-        <p class="stats-sub">최근 ${active.days}일 기준 · GitHub 이슈 스냅샷 집계 (추가 API 호출 없음)</p>
+        <p class="stats-sub">최근 ${active.days}일 기준 · GitHub 이슈 스냅샷 집계${esc(historyNote)}</p>
       </div>
       <div class="stats-period-tabs" role="tablist" aria-label="통계 기간">
         ${statsList.map(s => `<button class="period-tab ${s.days === active.days ? "on" : ""}" data-stats-days="${s.days}" type="button" role="tab" aria-selected="${s.days === active.days}">${s.days}일</button>`).join("")}
       </div>
     </div>
-
     <div class="kpi-grid">
-      <article class="kpi-card">
-        <span class="kpi-label">신규 열림 (${active.days}일)</span>
-        <strong class="kpi-value">${active.opened}</strong>
-        <span class="kpi-meta">현재 대기 ${openNow}건</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">진행 중 (현재)</span>
-        <strong class="kpi-value">${inProgressNow}</strong>
-        <span class="kpi-meta">활성 보드 기준</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">닫힘 · 완료 (${active.days}일)</span>
-        <strong class="kpi-value">${active.closed}</strong>
-        <span class="kpi-meta">누적 완료 ${summary.statuses.closed || 0}건</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">평균 처리 시간</span>
-        <strong class="kpi-value">${formatDuration(active.average_seconds)}</strong>
-        <span class="kpi-meta">생성 → 완료 평균</span>
-      </article>
+      <article class="kpi-card"><span class="kpi-label">신규 열림 (${active.days}일)</span><strong class="kpi-value">${active.opened}</strong><span class="kpi-meta">현재 대기 ${openNow}건</span></article>
+      <article class="kpi-card"><span class="kpi-label">진행 중 (${active.days}일)</span><strong class="kpi-value">${activeInProgress}</strong><span class="kpi-meta">현재 활성 ${inProgressNow}건</span></article>
+      <article class="kpi-card"><span class="kpi-label">닫힘 · 완료 (${active.days}일)</span><strong class="kpi-value">${active.closed}</strong><span class="kpi-meta">누적 완료 ${summary.statuses.closed || 0}건</span></article>
+      <article class="kpi-card"><span class="kpi-label">평균 처리 시간</span><strong class="kpi-value">${formatDuration(active.average_seconds)}</strong><span class="kpi-meta">생성 → 완료 평균</span></article>
     </div>
-
     <div class="stats-grid">
       <section class="stats-card">
         <header class="stats-card-head">
           <h3>기간별 열림 · 진행 · 닫힘 추이</h3>
-          <div class="stats-legend">
-            <span><i class="legend-dot dot-open"></i>열림</span>
-            <span><i class="legend-dot dot-prog"></i>진행</span>
-            <span><i class="legend-dot dot-closed"></i>닫힘</span>
-          </div>
+          <div class="stats-legend"><span><i class="legend-dot dot-open"></i>열림</span><span><i class="legend-dot dot-prog"></i>진행</span><span><i class="legend-dot dot-closed"></i>닫힘</span></div>
         </header>
-        <div class="trend-list">
-          ${statsList.map(s => `
-            <div class="trend-row ${s.days === active.days ? "is-selected" : ""}">
-              <div class="trend-label">최근 ${s.days}일</div>
-              <div class="trend-bars">
-                <div class="mini-bar-row">
-                  <span class="mini-bar-tag">열림</span>
-                  <div class="mini-bar-track"><div class="mini-bar-fill fill-open" style="width:${Math.round((s.opened / maxTrend) * 100)}%"></div></div>
-                  <span class="mini-bar-num">${s.opened}</span>
-                </div>
-                <div class="mini-bar-row">
-                  <span class="mini-bar-tag">진행</span>
-                  <div class="mini-bar-track"><div class="mini-bar-fill fill-prog" style="width:${Math.round((inProgressNow / maxTrend) * 100)}%"></div></div>
-                  <span class="mini-bar-num">${inProgressNow}</span>
-                </div>
-                <div class="mini-bar-row">
-                  <span class="mini-bar-tag">닫힘</span>
-                  <div class="mini-bar-track"><div class="mini-bar-fill fill-closed" style="width:${Math.round((s.closed / maxTrend) * 100)}%"></div></div>
-                  <span class="mini-bar-num">${s.closed}</span>
-                </div>
-              </div>
-            </div>
-          `).join("")}
-        </div>
+        <div class="trend-list">${renderStatsTrend(statsList, active, inProgressNow, maxTrend)}</div>
       </section>
-
       <section class="stats-card">
-        <header class="stats-card-head">
-          <h3>담당자별 처리량 (${active.days}일)</h3>
-          <span class="stats-card-meta">총 ${active.closed}건 완료</span>
-        </header>
-        <div class="bar-list">
-          ${throughputEntries.length ? throughputEntries.map(([id, cnt]) => {
-            const label = id === "__none__"
-              ? `<span class="ava-initial ava-none">–</span><span>미지정</span>`
-              : `${agentIconSmall(agentInfo(id))}<span>${esc(agentInfo(id).name)}</span>`;
-            return `<div class="bar-row">
-              <div class="bar-name">${label}</div>
-              <div class="mini-bar-track"><div class="mini-bar-fill fill-closed" style="width:${Math.round((cnt / maxThroughput) * 100)}%"></div></div>
-              <span class="mini-bar-num">${cnt}건</span>
-            </div>`;
-          }).join("") : `<p class="sb-empty">기간 내 완료 기록이 없습니다.</p>`}
-        </div>
+        <header class="stats-card-head"><h3>담당자별 처리량 (${active.days}일)</h3><span class="stats-card-meta">총 ${active.closed}건 완료</span></header>
+        <div class="bar-list">${renderStatsThroughput(throughputEntries, maxThroughput)}</div>
       </section>
     </div>
-
     <section class="stats-card stats-card-wide">
-      <header class="stats-card-head">
-        <h3>프로젝트별 전체 분포</h3>
-        <span class="stats-card-meta">상위 ${projectEntries.length}개</span>
-      </header>
+      <header class="stats-card-head"><h3>프로젝트별 분포 (${active.days}일)</h3><span class="stats-card-meta">상위 ${projectEntries.length}개</span></header>
       <div class="bar-list bar-list-2col">
-        ${projectEntries.map(([proj, cnt]) => `
-          <div class="bar-row">
-            <div class="bar-name"><span class="pill pill-project">${esc(proj === "__none__" ? "미지정" : proj)}</span></div>
-            <div class="mini-bar-track"><div class="mini-bar-fill fill-open" style="width:${Math.round((cnt / maxProject) * 100)}%"></div></div>
-            <span class="mini-bar-num">${cnt}건</span>
-          </div>
-        `).join("")}
+        ${projectEntries.map(([proj, cnt]) => `<div class="bar-row"><div class="bar-name"><span class="pill pill-project-subtle">${esc(proj === "__none__" ? "미지정" : proj)}</span></div><div class="mini-bar-track"><div class="mini-bar-fill fill-open" style="width:${Math.round((cnt / maxProject) * 100)}%"></div></div><span class="mini-bar-num">${cnt}건</span></div>`).join("")}
       </div>
-    </section>
-  `;
+    </section>`;
+  sweepBrokenAvatars();
 }
 
 async function issueDetail(id) {
@@ -1520,18 +1494,6 @@ document.addEventListener("change", e => {
 });
 
 document.addEventListener("click", async e => {
-  const layoutBtn = e.target.closest("[data-layout-opt]");
-  if (layoutBtn) {
-    state.layout = layoutBtn.dataset.layoutOpt === "b" ? "b" : "a";
-    state.sidebarCollapsed = state.layout === "b";
-    applyLayoutState();
-    return;
-  }
-  if (e.target.closest("#sidebar-toggle")) {
-    state.sidebarCollapsed = !state.sidebarCollapsed;
-    applyLayoutState();
-    return;
-  }
   if (e.target.closest("#sidebar-open")) {
     state.mobileSidebarOpen = true;
     applyLayoutState();
@@ -1539,12 +1501,6 @@ document.addEventListener("click", async e => {
   }
   if (e.target.closest("#sidebar-close") || e.target.id === "sidebar-veil") {
     state.mobileSidebarOpen = false;
-    applyLayoutState();
-    return;
-  }
-  const expandRail = e.target.closest("[data-expand-sidebar]");
-  if (expandRail) {
-    state.sidebarCollapsed = false;
     applyLayoutState();
     return;
   }
@@ -1818,7 +1774,7 @@ function charOptHtml(val, selected, fieldName) {
 
 function avatarPickerRow(fieldName, currentVal, presets) {
   const customThumb = isAvatarUrl(currentVal)
-    ? `<button type="button" class="char-opt char-opt-photo on" data-pick-field="${esc(fieldName)}" data-pick-val="${esc(currentVal)}" title="업로드된 사진"><img src="${esc(currentVal)}" alt="사진"></button>`
+    ? `<button type="button" class="char-opt char-opt-photo on" data-pick-field="${esc(fieldName)}" data-pick-val="${esc(currentVal)}" title="업로드된 사진"><img src="${esc(currentVal)}" alt="사진" data-avatar-img="1" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false"><span class="ava-initial" style="--c:#52525b" data-avatar-fallback="1" hidden>사</span></button>`
     : "";
   return `
     <div class="char-picker" data-picker-for="${esc(fieldName)}">
