@@ -90,7 +90,7 @@ fn roster_comes_from_server_then_cache_then_builtins() {
     let known: Vec<String> = Agent::known().iter().map(|a| a.to_string()).collect();
     assert_eq!(
         known,
-        vec!["mochi", "muse", "duet", "bird", "moru", "geuli", "design", "pickle", "neon", "gherkin", "zeta", "owner"]
+        vec!["mochi", "muse", "duet", "bird", "moru", "geuli", "design", "pickle", "gemini", "gherkin", "zeta", "owner"]
     );
 
     // 캐시에는 명단만 있고 인증 정보는 없다

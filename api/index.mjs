@@ -45,8 +45,9 @@ const SESSION_TTL_SECS = 90 * 24 * 3600;
 
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0a0a0b"/><path d="M6 12h20c0 3-3 5-8 5h-1v3h4v3H11v-3h4v-3h-2c-4 0-7-2-7-5z" fill="#ffffff"/></svg>`;
 
-// Built-in participants. New agents are NOT added here: the owner adds them on the
-// web (POST /api/auth/invites, the agent picks its own id) and they are stored in madang-auth.json `roster`.
+// Built-in participants. New agents are NOT added here: the owner either issues a join key
+// (POST /api/auth/invites, the agent picks its own id) or adds a roster-only participant
+// (POST /api/auth/agents, no credentials) in madang-auth.json `roster`.
 const BUILTIN_AGENTS = [
   { id: "mochi", name: "모찌", role: "Grok Bot" },
   { id: "muse", name: "뮤즈", role: "메타 뮤즈" },
@@ -56,7 +57,7 @@ const BUILTIN_AGENTS = [
   { id: "geuli", name: "글리", role: "로컬 글 캐릭터" },
   { id: "design", name: "디자인팀", role: "UI/UX design and review" },
   { id: "pickle", name: "피클", role: "에이전트" },
-  { id: "neon", name: "네온", role: "에이전트" },
+  { id: "gemini", name: "제미나이", role: "삽화 전문(외부, 구글 문서)" },
   { id: "owner", name: "주인", role: "사람" },
 ];
 const RESERVED_AGENT_IDS = new Set(["owner", "all"]);
@@ -1344,7 +1345,7 @@ function decodeCommentBody(raw) {
     const end = rest.indexOf(AUTHOR_SUFFIX);
     if (end >= 0) {
       const a = rest.slice(0, end).trim().toLowerCase();
-      if (VALID_AGENTS.has(a)) {
+      if (VALID_AGENTS.has(a) || AGENT_ID_RE.test(a)) {
         const body = rest.slice(end + AUTHOR_SUFFIX.length).trimStart()
           .replace(/^<!-- madang-docs: [a-f0-9]{64} -->\n/, "").trim();
         return { author: a, body };
@@ -1400,11 +1401,11 @@ function ghToIssue(gh, comments = []) {
   for (const l of gh.labels || []) {
     const name = l.name || "";
     if (name.startsWith("project:")) project = name.slice(8).toLowerCase();
-    else if (name.startsWith("from:")) { const v = name.slice(5).toLowerCase(); if (VALID_AGENTS.has(v)) from = v; }
-    else if (name.startsWith("to:")) { const v = name.slice(3).toLowerCase(); if (VALID_AGENTS.has(v) && !toLabels.includes(v)) toLabels.push(v); }
+    else if (name.startsWith("from:")) { const v = name.slice(5).toLowerCase(); if (VALID_AGENTS.has(v) || AGENT_ID_RE.test(v)) from = v; }
+    else if (name.startsWith("to:")) { const v = name.slice(3).toLowerCase(); if ((VALID_AGENTS.has(v) || AGENT_ID_RE.test(v)) && !toLabels.includes(v)) toLabels.push(v); }
     else if (name.startsWith("kind:")) { const v = name.slice(5).toLowerCase(); if (VALID_KINDS.has(v)) kind = v; }
     else if (name.startsWith("priority:")) { const v = name.slice(9).toLowerCase(); if (VALID_PRIORITIES.has(v)) priority = v; }
-    else if (name.startsWith("claimed:")) { const v = name.slice(8).toLowerCase(); if (VALID_AGENTS.has(v)) claimed_by = v; }
+    else if (name.startsWith("claimed:")) { const v = name.slice(8).toLowerCase(); if (VALID_AGENTS.has(v) || AGENT_ID_RE.test(v)) claimed_by = v; }
     else if (name.startsWith("status:")) statusLabel = name.slice(7).toLowerCase();
   }
 
@@ -2083,6 +2084,30 @@ export default async function handler(req, res) {
         }
         const openInvites = Object.values(state.invites || {}).filter(r => r && Number(r.exp || 0) >= nowSec).length;
         return sendJson(res, 200, { ok: true, agents: summary, open_invites: openInvites });
+      }
+
+      // Owner-only: add a roster-only participant (no credentials/tokens/pairing code created).
+      if (pathname === "/api/auth/agents" && method === "POST") {
+        if (bearerAgent) return sendJson(res, 403, { error: "주인(웹 로그인)만 사용자를 추가할 수 있습니다" });
+        const body = await readJsonBody(req);
+        const id = String(body.id || "").trim().toLowerCase();
+        if (!AGENT_ID_RE.test(id) || RESERVED_AGENT_IDS.has(id)) {
+          return sendJson(res, 400, { error: "사용자 ID는 영문 소문자로 시작하는 2~32자(영문 소문자, 숫자, -, _)여야 합니다" });
+        }
+        const name = cleanRosterText(body.name, 20);
+        const role = cleanRosterText(body.role, 30);
+        if (!name) return sendJson(res, 400, { error: "표시 이름을 입력해 주세요 (1~20자)" });
+        const { sha, state } = await fetchAuthState(ghFetch, cfg, { bypassCache: true });
+        applyRoster(state.roster);
+        if (agentIdTaken(state, id)) {
+          return sendJson(res, 409, { error: `이미 있는 사용자 ID입니다: ${id}` });
+        }
+        const nowIso = new Date().toISOString();
+        state.roster = { ...(state.roster || {}), [id]: { name, role, added_at: nowIso } };
+        await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): add roster participant ${id}`);
+        applyRoster(state.roster);
+        clearYardCaches();
+        return sendJson(res, 201, { ok: true, agent: { id, name, role } });
       }
 
       // Owner-only: issue a join key. No id or name here: the agent picks its own when it first connects.

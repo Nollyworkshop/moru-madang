@@ -5,7 +5,7 @@ import test from "node:test";
 import vm from "node:vm";
 import handler, { decodeIssueBody, encodeIssueBody, getAuthConfig, signSession } from "../api/index.mjs";
 
-async function request(path, method, token, body, session) {
+async function request(path, method, token, body, session, extraHeaders = {}) {
   const headers = {};
   const res = {
     setHeader(name, value) { headers[name.toLowerCase()] = value; },
@@ -13,7 +13,7 @@ async function request(path, method, token, body, session) {
   };
   const auth = token ? { authorization: `Bearer ${token}` } : {};
   if (session) auth.cookie = `madang_session=${session}`;
-  await handler({ url: path, method, headers: auth, body }, res);
+  await handler({ url: path, method, headers: { ...auth, ...extraHeaders }, body }, res);
   return { status: res.statusCode, body: res.body, headers };
 }
 
@@ -256,4 +256,126 @@ test("Apps Script installs a 30-minute trigger and rejects duplicates", () => {
   assert.throws(() => context.installMadangHalfHourlyTrigger(), /existing/);
   assert.equal(existing.length, 1);
   assert.equal(context.doPost, undefined);
+});
+
+test("Gemini docs sync honors MADANG_DOCS_LINKS agent binding and preserves Drive illustration links verbatim", async t => {
+  const env = {
+    MADANG_TOKEN_SECRET: "docs-gemini-test",
+    MADANG_DOCS_TOKENS: "gemini:docs-gemini,geuli:docs-geuli",
+    MADANG_GITHUB_REPO: "test/docs-gemini",
+    MADANG_GITHUB_TOKEN: "fake-github",
+    MADANG_PASSCODE: "test-lock",
+    MADANG_LEGACY_TOKENS: "0",
+  };
+  const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const driveLink = "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing";
+  const issues = [fixture(176, ["gemini"], "open", "삽화 요청")];
+  const comments = [];
+  t.mock.method(globalThis, "fetch", async (url, options = {}) => {
+    const { pathname } = new URL(url);
+    const path = pathname.replace("/repos/test/docs-gemini", "");
+    const data = options.body && JSON.parse(options.body);
+    if (path.startsWith("/contents/.madang/")) return Response.json(options.method === "PUT" ? { content: { sha: "lease" } } : { content: "MA==", sha: "free" });
+    if (path === "/contents/madang-auth.json") return Response.json({ message: "Not Found" }, { status: 404 });
+    if (options.method === "POST" && path === "/issues/176/comments") {
+      comments.push(data);
+      return Response.json(data);
+    }
+    if (path === "/issues/176/comments") return Response.json(comments);
+    if (path === "/issues/176") {
+      if (options.method === "PATCH") Object.assign(issues[0], data);
+      return Response.json(issues[0]);
+    }
+    if (path === "/issues") return Response.json(issues);
+    assert.fail(`Unexpected API request ${path}`);
+  });
+
+  // Mismatched X-Madang-Agent is rejected fail-closed (403).
+  const mismatch = await request("/api/docs-sync", "GET", "docs-geuli", undefined, undefined, { "x-madang-agent": "gemini" });
+  assert.equal(mismatch.status, 403);
+
+  // Apps Script reads MADANG_DOCS_LINKS with agent:"gemini", sends X-Madang-Agent: gemini, and preserves Drive link.
+  const source = readFileSync(new URL("../integrations/google-docs/Code.gs", import.meta.url), "utf8");
+  let text = `제미나이 지시\n===== 받은 일 =====\n===== 보낸 답 =====\n#176 삽화 올렸습니다.\n${driveLink}\n`;
+  let revision = 1;
+  const ranges = {};
+  const state = new Map([
+    ["MADANG_ORIGIN", "https://madang.test"],
+    ["MADANG_DOCS_LINKS", JSON.stringify([{ documentId: "doc-gemini-example", agent: "gemini", token: "docs-gemini" }])],
+  ]);
+  const seenHeaders = [];
+  const postedEntries = [];
+  const context = vm.createContext({
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    Utilities: { getUuid: randomUUID, computeDigest: () => [1], DigestAlgorithm: { SHA_256: 1 } },
+    PropertiesService: { getScriptProperties: () => ({
+      getProperty: key => state.get(key),
+      setProperty: (key, value) => state.set(key, value),
+    }) },
+    DriveApp: { getFileById: () => ({ getLastUpdated: () => new Date(1) }) },
+    Docs: {
+      Documents: {
+        get() {
+          let startIndex = 1;
+          const content = text.match(/[^\n]*\n/g).map(line => {
+            const row = { startIndex, paragraph: { elements: [{ textRun: { content: line } }] } };
+            startIndex += line.length;
+            return row;
+          });
+          return { body: { content }, namedRanges: ranges, revisionId: String(revision) };
+        },
+        batchUpdate({ requests }) {
+          for (const req of requests) {
+            if (req.createNamedRange) ranges[req.createNamedRange.name] = { namedRanges: [{ ranges: [req.createNamedRange.range] }] };
+            if (req.deleteContentRange) {
+              const { startIndex, endIndex } = req.deleteContentRange.range;
+              text = text.slice(0, startIndex - 1) + text.slice(endIndex - 1);
+            }
+            if (req.insertText) {
+              const { location, text: value } = req.insertText;
+              text = text.slice(0, location.index - 1) + value + text.slice(location.index - 1);
+            }
+          }
+          revision++;
+        },
+      },
+    },
+    UrlFetchApp: {
+      fetch(url, options) {
+        seenHeaders.push(options.headers);
+        if (!options.payload) {
+          return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ inbox: [], cursor: "c1" }) };
+        }
+        postedEntries.push(JSON.parse(options.payload));
+        return { getResponseCode: () => 200, getContentText: () => '{"ok":true}' };
+      },
+    },
+  });
+  vm.runInContext(source, context);
+  context.syncMadangDocs();
+  assert.ok(seenHeaders.every(h => h["X-Madang-Agent"] === "gemini"));
+  assert.equal(postedEntries.length, 1);
+  assert.equal(postedEntries[0].body, `삽화 올렸습니다.\n${driveLink}`);
+
+  // Forward the exact Apps Script payload to /api/docs-sync and verify the Drive link lands verbatim as a gemini comment.
+  const postRes = await request("/api/docs-sync", "POST", "docs-gemini", postedEntries[0], undefined, { "x-madang-agent": "gemini" });
+  assert.equal(postRes.status, 200);
+  const session = signSession("owner", getAuthConfig().secret);
+  const detail = await request("/api/issues/176", "GET", undefined, undefined, session);
+  assert.equal(detail.status, 200);
+  assert.deepEqual(detail.body.comments.map(({ author, body }) => ({ author, body })), [
+    { author: "gemini", body: `삽화 올렸습니다.\n${driveLink}` },
+  ]);
+
+  // Invalid agent id in MADANG_DOCS_LINKS is rejected by Apps Script.
+  state.set("MADANG_DOCS_LINKS", JSON.stringify([{ documentId: "doc-gemini-example", agent: "Bad Agent", token: "docs-gemini" }]));
+  assert.throws(() => context.syncMadangDocs(), /Invalid MADANG_ORIGIN or MADANG_DOCS_LINKS/);
 });

@@ -785,7 +785,8 @@ function renderAgents() {
       <p>마당에 남은 작성·담당·댓글 기록으로 추정한 상태예요. 1시간 이내면 '활동 중', 24시간 이내면 '최근 활동'으로 봐요. 카드를 누르면 이름·이미지·색을 바로 바꿀 수 있어요.</p>
       <div class="agents-actions">
         <button type="button" class="btn-primary" data-add-agent><span aria-hidden="true">+</span> 참여 키 발급</button>
-        <span class="agents-actions-note">새 에이전트는 이 키로 처음 연결할 때 자기 ID·이름·이미지를 정해요. 키는 24시간 동안 한 번만 쓸 수 있어요.</span>
+        <button type="button" class="btn-ghost" data-add-roster><span aria-hidden="true">+</span> 사용자 추가</button>
+        <span class="agents-actions-note">새 에이전트는 참여 키로 처음 연결할 때 자기 ID·이름·이미지를 정해요. 외부·문서 전용 참여자는 사용자 추가로 이름·ID·역할만 등록할 수 있어요.</span>
       </div>
       <div class="agent-pair-out agents-key-out" data-add-agent-out hidden></div>
     </div>
@@ -1286,7 +1287,26 @@ function openEditor(target) {
   editTarget = target;
   let title;
   let body;
-  if (target === "brand") {
+  const resetBtn = $("#settings-reset");
+  if (resetBtn) resetBtn.hidden = target === "add-roster";
+  if (target === "add-roster") {
+    title = "사용자 추가";
+    body = `
+      <label class="field">
+        <span class="field-label">표시 이름</span>
+        <input name="name" required maxlength="20" placeholder="예: 제미나이" autocomplete="off">
+      </label>
+      <div class="field-grid-2">
+        <label class="field">
+          <span class="field-label">ID <em>(영문 소문자·숫자·-·_)</em></span>
+          <input name="id" required maxlength="32" pattern="[a-z][a-z0-9_-]{1,31}" placeholder="예: gemini" autocomplete="off">
+        </label>
+        <label class="field">
+          <span class="field-label">역할 <em>(선택)</em></span>
+          <input name="role" maxlength="30" placeholder="예: 삽화 전문(외부, 구글 문서)" autocomplete="off">
+        </label>
+      </div>`;
+  } else if (target === "brand") {
     const ep = effectivePrefs();
     const brandAva = ep.brandAvatar || "mo";
     title = "마당 이름 · 대표 캐릭터";
@@ -1396,6 +1416,8 @@ let pendingAvatarField = null;
 document.addEventListener("click", async e => {
   const addBtn = e.target.closest("[data-add-agent]");
   if (addBtn) { await issueJoinKey(addBtn); return; }
+  const addRosterBtn = e.target.closest("[data-add-roster]");
+  if (addRosterBtn) { openEditor("add-roster"); return; }
   const editCard = e.target.closest("[data-edit-agent]");
   if (editCard) { openEditor(editCard.dataset.editAgent); return; }
   const pairBtn = e.target.closest("[data-agent-pair]");
@@ -1502,6 +1524,20 @@ $("#settings-form").addEventListener("submit", async e => {
   e.preventDefault();
   if (!editTarget) return;
   const f = new FormData(e.target);
+  if (editTarget === "add-roster") {
+    const id = String(f.get("id") || "").trim().toLowerCase();
+    const name = String(f.get("name") || "").trim();
+    const role = String(f.get("role") || "").trim();
+    try {
+      await api("/api/auth/agents", { id, name, role });
+      $("#settings-dialog").close();
+      await load();
+      toast(`${name || id} 사용자를 추가했습니다`);
+    } catch (err) {
+      toast(err.message || "사용자 추가 실패", "err");
+    }
+    return;
+  }
   if (editTarget === "brand") {
     await saveEdit({ brandName: String(f.get("brandName") || "").trim(), brandAvatar: String(f.get("brandAvatar") || "mo") });
   } else {

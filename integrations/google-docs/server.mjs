@@ -10,6 +10,10 @@ export async function handleDocsSync(req, res, api) {
   const matches = token ? api.tokens.filter(entry => api.tokenEquals(entry.token, token)) : [];
   const agent = matches.length === 1 && matches[0].agent !== "owner" ? matches[0].agent : null;
   if (!agent) return sendJson(res, 401, { error: "Docs sync token required" });
+  const requestedAgent = req.headers?.["x-madang-agent"];
+  if (requestedAgent !== undefined && String(requestedAgent).trim().toLowerCase() !== agent) {
+    return sendJson(res, 403, { error: "Docs sync agent mismatch" });
+  }
 
   const method = (req.method || "GET").toUpperCase();
   if (method === "GET") {

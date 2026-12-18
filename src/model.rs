@@ -48,7 +48,7 @@ impl Agent {
         Agent::Bird,
         Agent::Moru,
         Agent::Geuli,
-        Agent("design"), Agent("pickle"), Agent("neon"),
+        Agent("design"), Agent("pickle"), Agent("gemini"),
         Agent::Owner,
     ];
 
@@ -126,7 +126,7 @@ impl Agent {
             Agent::Geuli => ("글리", "로컬 글 캐릭터"),
             Agent("design") => ("디자인팀", "UI/UX design and review"),
             Agent("pickle") => ("피클", "에이전트"),
-            Agent("neon") => ("네온", "에이전트"),
+            Agent("gemini") => ("제미나이", "삽화 전문(외부, 구글 문서)"),
             Agent::Owner => ("주인", "사람"),
             Agent::All => ("모두", "모두에게"),
             other => (other.0, ""),

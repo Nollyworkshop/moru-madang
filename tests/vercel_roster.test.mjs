@@ -108,7 +108,7 @@ test("applyRoster keeps built-ins, appends valid roster agents, keeps owner last
       gone: { name: "지운 에이전트", removed: true },
     });
     const ids = agents.map(a => a.id);
-    assert.deepEqual(ids, ["mochi", "muse", "duet", "bird", "moru", "geuli", "design", "pickle", "neon", "gherkin", "owner"]);
+    assert.deepEqual(ids, ["mochi", "muse", "duet", "bird", "moru", "geuli", "design", "pickle", "gemini", "gherkin", "owner"]);
     assert.equal(agents.find(a => a.id === "owner").name, "주인");
     assert.equal(agents.find(a => a.id === "gherkin").name, "피클");
   } finally {
@@ -138,10 +138,6 @@ test("owner issues a key on the web, gherkin joins and uses the HTTP API end to 
   // Not in the roster yet: can't receive work.
   const before = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "hi", from: "owner", to: ["gherkin"] } });
   assert.equal(before.statusCode, 400);
-
-  // The old add-by-id endpoint is gone: only a join key adds participants.
-  const legacy = await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "gherkin", name: "피클" } });
-  assert.equal(legacy.statusCode, 404);
 
   // Owner issues a join key; gherkin joins with it and picks its own id and name.
   const key = JSON.parse((await call({ method: "POST", url: "/api/auth/invites", headers: owner, body: {} })).body);
@@ -375,7 +371,11 @@ test("HQ golden result, versioned writes, receipts, pagination and every adverti
   const conflict = await api("mcp",{jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"madang_status",arguments:{id:1,...status}}},bird);
   assert.match(conflict.result.content[0].text,/409/);
   const profiles = await api("profiles");
-  for(const id of ["design","pickle","neon"]) assert.ok(profiles.agents.some(a=>a.id===id && a.name && a.role));
+  for(const id of ["design","pickle","gemini"]) assert.ok(profiles.agents.some(a=>a.id===id && a.name && a.role));
+  assert.ok(!profiles.agents.some(a=>a.id==="neon"));
+  const gemini = profiles.agents.find(a=>a.id==="gemini");
+  assert.equal(gemini.name, "제미나이");
+  assert.equal(gemini.role, "삽화 전문(외부, 구글 문서)");
   for(let i=3;i<=101;i++) gh.issues.push({...gh.issues[0],number:i});
   assert.equal((await api("issues?page=2&include_closed=true")).issues.length,1);
   assert.equal((await api("issues?updated_since=9999999999")).issues.length,0);
@@ -391,4 +391,82 @@ test("concurrent recipients cannot both acquire the issue",async t=>{
   assert.equal((await post("duet","/api/issues",{title:"race",to:["all"]})).statusCode,201);
   const results=await Promise.all(["duet","bird"].map(agent=>post(agent,"/api/issues/1/status",{status:"in_progress"})));
   assert.deepEqual(results.map(r=>r.statusCode).sort(),[200,409]);
+});
+
+test("owner adds roster-only participant without credentials and historical neon data still decodes cleanly", async t => {
+  const gh = mockGitHub();
+  useEnv(t, {
+    MADANG_TOKEN_SECRET: "roster-add-secret",
+    MADANG_GITHUB_REPO: "test/roster-add",
+    MADANG_GITHUB_TOKEN: "mock",
+    MADANG_PASSCODE: "pw",
+    MADANG_LEGACY_TOKENS: "1",
+    MADANG_AGENT_TOKENS: "duet:mock-duet",
+  });
+  t.mock.method(globalThis, "fetch", gh.fetchImpl);
+  clearAuthStateCache();
+  clearYardCaches();
+  t.after(() => { clearAuthStateCache(); clearYardCaches(); applyRoster({}); });
+
+  const hdrs = { host: "madang.getmoru.com", "x-forwarded-proto": "https" };
+  const owner = { ...hdrs, cookie: `madang_session=${signSession("owner", "roster-add-secret")}` };
+  const duet = { ...hdrs, authorization: "Bearer mock-duet" };
+
+  // Non-owner cannot add roster participants.
+  assert.equal((await call({ method: "POST", url: "/api/auth/agents", headers: duet, body: { id: "illust", name: "삽화가", role: "외부" } })).statusCode, 403);
+
+  // Validation errors: bad id, reserved id, missing name.
+  assert.equal((await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "Bad Id", name: "x" } })).statusCode, 400);
+  assert.equal((await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "owner", name: "x" } })).statusCode, 400);
+  assert.equal((await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "illust", name: "" } })).statusCode, 400);
+
+  // Owner adds a roster-only participant: no credentials, no pairing code, no invites touched.
+  const added = await call({
+    method: "POST",
+    url: "/api/auth/agents",
+    headers: owner,
+    body: { id: "Illust", name: "삽화가", role: "외부(구글 문서)" },
+  });
+  assert.equal(added.statusCode, 201);
+  assert.deepEqual(JSON.parse(added.body), { ok: true, agent: { id: "illust", name: "삽화가", role: "외부(구글 문서)" } });
+  const stored = JSON.parse(Buffer.from(gh.files.get("madang-auth.json").content, "base64").toString("utf8"));
+  assert.equal(stored.roster.illust.name, "삽화가");
+  assert.equal(stored.roster.illust.role, "외부(구글 문서)");
+  assert.equal(stored.agents?.illust, undefined);
+  assert.deepEqual(stored.invites || {}, {});
+
+  // Duplicate built-in or roster ids are rejected with 409.
+  assert.equal((await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "gemini", name: "중복" } })).statusCode, 409);
+  assert.equal((await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "illust", name: "중복" } })).statusCode, 409);
+
+  // Historical neon issue and comment decode cleanly even though neon is no longer a built-in agent.
+  gh.issues.push({
+    number: 1,
+    title: "이전 네온 일감",
+    body: '<!-- madang: {"from":"neon","to":["neon"],"kind":"task","priority":"normal","claimed_by":"neon"} -->\n본문',
+    state: "open",
+    labels: [{ name: "from:neon" }, { name: "to:neon" }, { name: "claimed:neon" }, { name: "kind:task" }],
+    comments: 1,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  });
+  gh.comments.set(1, [{ id: 1, body: "<!-- madang-author: neon -->\n네온이 남긴 댓글", created_at: new Date().toISOString(), user: { login: "bot" } }]);
+
+  clearYardCaches();
+  const yardRes = await call({ method: "GET", url: "/api/yard", headers: owner });
+  assert.equal(yardRes.statusCode, 200);
+  const yard = JSON.parse(yardRes.body);
+  assert.ok(!yard.agents.some(a => a.id === "neon"));
+  assert.ok(yard.agents.some(a => a.id === "gemini" && a.name === "제미나이"));
+  assert.ok(yard.agents.some(a => a.id === "illust" && a.name === "삽화가"));
+  assert.equal(yard.issues[0].from, "neon");
+  assert.deepEqual(yard.issues[0].to, ["neon"]);
+  assert.equal(yard.issues[0].claimed_by, "neon");
+
+  const detailRes = await call({ method: "GET", url: "/api/issues/1", headers: owner });
+  assert.equal(detailRes.statusCode, 200);
+  const detail = JSON.parse(detailRes.body);
+  assert.deepEqual(detail.comments.map(c => ({ author: c.author, body: c.body })), [
+    { author: "neon", body: "네온이 남긴 댓글" },
+  ]);
 });

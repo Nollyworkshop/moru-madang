@@ -14,7 +14,8 @@ function syncMadangDocs() {
     if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(origin || "") ||
         !Array.isArray(links) || !links.length ||
         links.some(link => !/^[\w-]+$/.test(link?.documentId || "") ||
-          typeof link.token !== "string" || !/^\S+$/.test(link.token)) ||
+          typeof link.token !== "string" || !/^\S+$/.test(link.token) ||
+          (link.agent !== undefined && (typeof link.agent !== "string" || !/^[a-z][a-z0-9_-]{1,31}$/.test(link.agent)))) ||
         new Set(links.map(link => link.documentId)).size !== links.length ||
         new Set(links.map(link => link.token)).size !== links.length) {
       throw new Error("Invalid MADANG_ORIGIN or MADANG_DOCS_LINKS");
@@ -43,15 +44,15 @@ function installMadangHalfHourlyTrigger() {
 }
 
 function syncMadangDocument(origin, link) {
-  const { documentId } = link;
+  const { documentId, agent } = link;
   const props = PropertiesService.getScriptProperties();
-  const identity = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, origin + "\n" + link.token)
+  const identity = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, origin + "\n" + (agent || "") + "\n" + link.token)
     .map(byte => (byte & 255).toString(16).padStart(2, "0")).join("");
   const stateKey = `MADANG_DOC_STATE_${documentId}`;
   const state = JSON.parse(props.getProperty(stateKey) || "{}");
   const modified = DriveApp.getFileById(documentId).getLastUpdated().getTime();
   const cursor = state.identity === identity && state.modified === modified ? state.cursor : undefined;
-  const snapshot = madangRequest(origin, link.token, undefined, cursor);
+  const snapshot = madangRequest(origin, link.token, undefined, cursor, agent);
   if (snapshot.unchanged === true && cursor) {
     props.setProperty(stateKey, JSON.stringify({ identity, modified, cursor: snapshot.cursor }));
     return [];
@@ -78,7 +79,7 @@ function syncMadangDocument(origin, link) {
   for (const entry of section.entries.slice(0, 20)) {
     if (!entry.receipt) continue;
     try {
-      const { ok } = madangRequest(origin, link.token, { ...entry.payload, ...entry.receipt });
+      const { ok } = madangRequest(origin, link.token, { ...entry.payload, ...entry.receipt }, undefined, agent);
       if (ok !== true) throw new Error("Missing receipt");
       requests.unshift({ insertText: { location: { index: entry.end }, text: ` ${POSTED}` } });
     } catch {
@@ -99,9 +100,11 @@ function syncMadangDocument(origin, link) {
   return failed;
 }
 
-function madangRequest(origin, token, payload, cursor) {
+function madangRequest(origin, token, payload, cursor, agent) {
+  const headers = { Authorization: `Bearer ${token}` };
+  if (agent) headers["X-Madang-Agent"] = agent;
   const options = {
-    headers: { Authorization: `Bearer ${token}` },
+    headers,
     followRedirects: false,
     muteHttpExceptions: true,
   };
