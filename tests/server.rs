@@ -151,9 +151,9 @@ async fn leave_note_and_move_through_the_yard() {
 
     let (s, yard, _) = call(&app, "GET", "/api/yard", None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(yard["stages"].as_array().unwrap().len(), 5);
+    assert_eq!(yard["stages"].as_array().unwrap().len(), 4);
     assert_eq!(yard["stages"][1]["forge_name"], "달굼");
-    assert_eq!(yard["stages"][4]["forge_name"], "치움");
+    assert_eq!(yard["stages"][3]["forge_name"], "치움");
     assert!(yard["issues"].as_array().unwrap().is_empty());
     assert!(yard["agents"].as_array().unwrap().iter()
         .any(|agent| agent["id"] == "geuli" && agent["name"] == "글리"));
@@ -185,29 +185,17 @@ async fn leave_note_and_move_through_the_yard() {
     let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/seen"), Some(json!({"agent": "geuli"}))).await;
     assert_eq!(s, StatusCode::OK);
     assert!(it["seen_by"].as_array().unwrap().contains(&json!("geuli")));
-    // 결과와 함께 담금질
-    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "done", "result": "재 치움 완료"}))).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(it["forge_name"], "담금질");
-    assert_eq!(it["result"], "재 치움 완료");
+    // 없앤 단계는 새 입력으로 받지 않는다
+    let (s, _, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "done"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
 
-    // 거절된 거두기는 결과를 덮어쓰지 않는다
-    let (s, _, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "closed", "actor": "geuli", "result": "덮어쓰기"}))).await;
+    // 맡지도 받지도 않은 쪽의 거두기는 403이다
+    let (s, _, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "closed", "actor": "mochi"}))).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    let (_, it, _) = call(&app, "GET", &format!("/api/issues/{id}"), None).await;
-    assert_eq!(it["result"], "재 치움 완료");
-
-    // done -> open은 전이 규칙에 없다
-    let (s, err, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "open"}))).await;
-    assert_eq!(s, StatusCode::CONFLICT);
-    assert!(err["error"].as_str().unwrap().contains("바꿀 수 없습니다"));
-
-    // 거두기는 맡긴 쪽 또는 owner만. 받는 쪽은 403이다
-    let (s, _, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "closed", "actor": "geuli"}))).await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
-    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "closed", "actor": "owner"}))).await;
+    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "closed", "actor": "geuli", "result": "재 치움 완료"}))).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(it["status"], "closed");
+    assert_eq!(it["result"], "재 치움 완료");
 
     let (s, it, _) = call(&app, "GET", &format!("/api/issues/{id}"), None).await;
     assert_eq!(s, StatusCode::OK);

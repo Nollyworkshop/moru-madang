@@ -132,7 +132,6 @@ pub fn stage_view(s: Status) -> StageView {
     let (place, desc) = match s {
         Status::Open => ("마당 선반", "놓여 있고 아직 아무도 집지 않은 일감"),
         Status::InProgress => ("화덕", "받는 쪽이 불에 올려 두드리는 중"),
-        Status::Done => ("물통", "밖으로 나가거나 검토하기로 한 일감. 검토를 기다림"),
         Status::Closed => ("거둔 자리", "끝나서 거둬 간 일감"),
         Status::Cancelled => ("버린 자리", "그만두기로 해서 치운 일감"),
     };
@@ -149,9 +148,7 @@ pub struct NextStep {
 
 fn action_name(from: Status, to: Status) -> &'static str {
     match to {
-        Status::InProgress if from == Status::Done => "다시 화덕에 올리기",
         Status::InProgress => "화덕에 올리기",
-        Status::Done => "담금질하기",
         Status::Closed => "거두기",
         Status::Cancelled => "치우기",
         Status::Open if from == Status::Closed || from == Status::Cancelled => "다시 마당에 놓기",
@@ -552,7 +549,7 @@ pub struct StatusReq {
     /// 바꾸는 사람. closed/cancelled로 바꿀 때는 필수 (맡긴 쪽, owner, 진행 중 완료는 담당자).
     #[serde(default)]
     pub actor: Option<String>,
-    /// done 또는 closed로 바꿀 때 함께 남길 결과 요약 + 링크.
+    /// closed로 바꿀 때 함께 남길 결과 요약 + 링크.
     #[serde(default)]
     pub result: Option<String>,
 }
@@ -576,7 +573,7 @@ async fn set_status(
     let mut store = lock(&state.store);
     // 상태를 먼저 바꿔, 거절된 요청이 결과를 덮어쓰지 않게 한다.
     let mut issue = store.set_status(id, status, actor)?;
-    if matches!(status, Status::Done | Status::Closed) {
+    if status == Status::Closed {
         if let Some(r) = &req.result {
             issue = store.set_result(id, r)?;
         }

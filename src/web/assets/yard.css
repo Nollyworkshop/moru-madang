@@ -513,7 +513,6 @@ button, input, select, textarea {
 
 .status-dot.st-open { background: #52525b; }
 .status-dot.st-in_progress { background: var(--amber); }
-.status-dot.st-done { background: var(--emerald); }
 .status-dot.st-closed { background: var(--ink); }
 .status-dot.st-cancelled { background: var(--ink-4); }
 
@@ -1055,7 +1054,6 @@ button, input, select, textarea {
 }
 
 .move-btn:hover { background: var(--surface-subtle); }
-.move-btn.to-done { background: var(--emerald); border-color: var(--emerald); color: #fff; }
 .move-btn.to-closed { background: var(--ink); border-color: var(--ink); color: #fff; }
 .move-btn.to-cancelled { color: var(--danger); border-color: #fecaca; }
 .move-btn.to-cancelled:hover { background: var(--danger-bg); }
@@ -1305,16 +1303,6 @@ button, input, select, textarea {
   margin: 3px 0 0;
   font-size: 12.5px;
   color: var(--ink-3);
-}
-
-.pill-review-needed {
-  background: var(--amber-bg);
-  color: var(--amber);
-}
-
-.pill-reviewed {
-  background: var(--emerald-bg);
-  color: var(--emerald);
 }
 
 /* ---------- Lounge (수다방) ---------- */

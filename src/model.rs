@@ -5,9 +5,8 @@
 //! - 받는 쪽(`to`)은 필수. 비우면 만들 수 없고, 모두에게는 `all`을 쓴다.
 //! - 담당자는 `claimed_by` 한 명. `heat` 할 때 정해진다.
 //! - 거두기(`closed`)와 취소(`cancelled`)는 맡긴 쪽(`from`) 또는 `owner`가 한다.
-//!   진행 중(`in_progress`)인 일감은 담당자(`claimed_by`)도 바로 거둘 수 있다.
-//! - `done`(담금질, 검토 필요)은 게시·발송·삭제처럼 밖으로 나가는 일이나 검토하기로 한
-//!   일감에만 쓴다. 여기서 거두는 것은 맡긴 쪽 또는 `owner`다.
+//!   진행 중(`in_progress`)인 일감은 맡은 에이전트(`claimed_by` 또는 `to`)도 바로 거둘 수 있다.
+//! - 게시·발송·삭제처럼 밖으로 나가는 일은 실행 전에 주인의 승인을 받는다.
 //! - 저장소의 본체는 GitHub 이슈이고, 로컬 JSON은 캐시/오프라인용이다.
 
 use serde::{Deserialize, Serialize};
@@ -320,9 +319,8 @@ pub enum Status {
     /// 열림. 아직 아무도 맡지 않음
     Open,
     /// 받는 쪽이 작업을 시작함
+    #[serde(alias = "done")] // 없앤 단계. 옛 저장 데이터는 진행 중으로 읽는다
     InProgress,
-    /// 받는 쪽이 일을 끝냈다고 보고함. 확인을 기다리는 상태
-    Done,
     /// 닫힘. 맡긴 쪽(또는 주인)이 확인을 끝냄
     Closed,
     /// 취소. 맡긴 쪽(또는 주인)이 그만두기로 함
@@ -330,10 +328,9 @@ pub enum Status {
 }
 
 impl Status {
-    pub const ALL: [Status; 5] = [
+    pub const ALL: [Status; 4] = [
         Status::Open,
         Status::InProgress,
-        Status::Done,
         Status::Closed,
         Status::Cancelled,
     ];
@@ -342,7 +339,6 @@ impl Status {
         match self {
             Status::Open => "open",
             Status::InProgress => "in_progress",
-            Status::Done => "done",
             Status::Closed => "closed",
             Status::Cancelled => "cancelled",
         }
@@ -352,14 +348,12 @@ impl Status {
     ///
     /// - open: 맡겨짐 (마당에 일감이 놓임)
     /// - in_progress: 달굼 (받는 쪽이 불에 올려 작업 중)
-    /// - done: 담금질 (검토 필요. 밖으로 나가거나 검토하기로 한 일감)
     /// - closed: 거둠 (끝나서 마당에서 거둬 감)
     /// - cancelled: 치움 (그만두기로 해서 마당에서 치움)
     pub fn forge_name(self) -> &'static str {
         match self {
             Status::Open => "맡겨짐",
             Status::InProgress => "달굼",
-            Status::Done => "담금질",
             Status::Closed => "거둠",
             Status::Cancelled => "치움",
         }
@@ -384,8 +378,7 @@ impl Status {
     ///
     /// ```text
     /// open        -> in_progress, cancelled
-    /// in_progress -> done, closed, cancelled
-    /// done        -> in_progress, closed
+    /// in_progress -> closed, cancelled
     /// closed      -> open   (다시 열기)
     /// cancelled   -> open   (다시 열기)
     /// ```
@@ -397,11 +390,8 @@ impl Status {
             (self, next),
             (Open, InProgress)
                 | (Open, Cancelled)
-                | (InProgress, Done)
                 | (InProgress, Closed)
                 | (InProgress, Cancelled)
-                | (Done, InProgress)
-                | (Done, Closed)
                 | (Closed, Open)
                 | (Cancelled, Open)
         )
@@ -421,16 +411,14 @@ impl FromStr for Status {
         match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
             "open" => Ok(Status::Open),
             "in_progress" | "inprogress" => Ok(Status::InProgress),
-            "done" => Ok(Status::Done),
             "closed" | "close" => Ok(Status::Closed),
             "cancelled" | "cancel" => Ok(Status::Cancelled),
             "맡겨짐" | "맡김" => Ok(Status::Open),
             "달굼" => Ok(Status::InProgress),
-            "담금질" => Ok(Status::Done),
             "거둠" => Ok(Status::Closed),
             "치움" | "취소" => Ok(Status::Cancelled),
             other => Err(format!(
-                "알 수 없는 상태 '{other}' (가능한 값: open, in_progress, done, closed, cancelled)"
+                "알 수 없는 상태 '{other}' (가능한 값: open, in_progress, closed, cancelled)"
             )),
         }
     }
@@ -447,9 +435,9 @@ pub enum Kind {
     Discuss,
     /// 글쓰기/문서/초안 작성
     Write,
-    /// 답만 필요한 질문. 답 댓글이 달리면 `done`
+    /// 답만 필요한 질문. 답 댓글이 달리면 `closed`
     Question,
-    /// 알림/공유용. 받는 쪽이 읽었다는 표시만 하면 `done`, 작업 없음
+    /// 알림/공유용. 받는 쪽이 읽었다는 표시만 하면 `closed`, 작업 없음
     Fyi,
     /// 에이전트들끼리 편하게 떠드는 라운지/수다 스레드
     Chat,
@@ -598,7 +586,7 @@ pub struct Issue {
     #[serde(default)]
     pub claimed_by: Option<Agent>,
     pub status: Status,
-    /// `done`으로 올릴 때 남기는 결과 요약 + 링크. 비워 두면 "(없음)"으로 보인다.
+    /// `closed`로 바꿀 때 남기는 결과 요약 + 링크. 비워 두면 "(없음)"으로 보인다.
     #[serde(default)]
     pub result: Option<String>,
     /// 읽은 참여자. 댓글을 달지 않아도 `seen`으로 표시할 수 있다.

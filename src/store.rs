@@ -95,7 +95,7 @@ pub trait Store {
     ///   단, 진행 중인 일감의 `closed`는 담당자(`claimed_by`)도 할 수 있다.
     /// - `in_progress`로 바꾸면 `actor`가 있으면 그 사람을 담당자(`claimed_by`)로 정한다.
     fn set_status(&mut self, id: u64, status: Status, actor: Option<Agent>) -> Result<Issue>;
-    /// `done`이나 `closed`로 바꿀 때 남기는 결과 요약 + 링크를 적는다.
+    /// `closed`로 바꿀 때 남기는 결과 요약 + 링크를 적는다.
     fn set_result(&mut self, id: u64, result: &str) -> Result<Issue>;
     /// 읽었다는 표시를 남긴다.
     fn mark_seen(&mut self, id: u64, agent: Agent) -> Result<Issue>;
@@ -273,15 +273,16 @@ fn find_mut(db: &mut Db, id: u64) -> Result<&mut Issue> {
 }
 
 /// 거두기/취소는 맡긴 쪽(`from`) 또는 `owner`만 할 수 있다.
-/// `target`은 `Closed` 또는 `Cancelled`. 담당자는 자기가 진행 중인 일감을 거둘 수 있고,
-/// 검토 필요(`done`) 일감과 취소는 맡긴 쪽 또는 `owner`만 한다.
+/// `target`은 `Closed` 또는 `Cancelled`. 맡은 에이전트(`claimed_by` 또는 `to`)는 진행 중인 일감을
+/// 거둘 수 있고, 그 밖의 거두기와 취소는 맡긴 쪽 또는 `owner`만 한다.
 pub(crate) fn require_closer(issue: &Issue, actor: Option<Agent>, target: Status) -> Result<()> {
     let action = if target == Status::Closed { "거둘" } else { "치울" };
-    let claimer_closes = target == Status::Closed
+    let assigned_closes = target == Status::Closed
         && issue.status == Status::InProgress
-        && actor.is_some()
-        && actor == issue.claimed_by;
-    if claimer_closes {
+        && actor.is_some_and(|a| {
+            issue.claimed_by == Some(a) || issue.to.contains(&a) || issue.to.contains(&Agent::All)
+        });
+    if assigned_closes {
         return Ok(());
     }
     match actor {

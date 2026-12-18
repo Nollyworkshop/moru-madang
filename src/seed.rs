@@ -48,9 +48,9 @@ const SAMPLES: &[Sample] = &[
         to: &[Agent::Duet],
         notes: &[
             (Agent::Duet, "간격은 고쳤고, 줄바꿈은 두 줄까지만 보이게 했어요."),
-            (Agent::Mochi, "좋아요. 주인님 확인만 남았어요."),
+            (Agent::Mochi, "좋아요. 마무리만 하면 돼요."),
         ],
-        path: &[Status::InProgress, Status::Done],
+        path: &[Status::InProgress],
     },
     Sample {
         title: "모루 소개 문구 세 가지 뽑기",
@@ -94,11 +94,11 @@ const SAMPLES: &[Sample] = &[
         from: Agent::Owner,
         to: &[Agent::Mochi, Agent::Muse],
         notes: &[(Agent::Owner, "moru-madang으로 정했어요. 거둡니다.")],
-        path: &[Status::InProgress, Status::Done, Status::Closed],
+        path: &[Status::InProgress, Status::Closed],
     },
     Sample {
         title: "안 하기로 한 일감 예시",
-        body: "그만두기로 한 일감은 done을 거치지 않고 cancelled로 치운다.",
+        body: "그만두기로 한 일감은 cancelled로 치운다.",
         project: Some("moru-madang"),
         kind: Kind::Fyi,
         priority: Priority::Normal,

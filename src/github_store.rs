@@ -607,7 +607,8 @@ fn gh_to_issue(gh: GhIssue, comments: Vec<Comment>) -> Issue {
                 claimed_by = Some(a);
             }
         } else if let Some(v) = lbl.name.strip_prefix("status:") {
-            if let Ok(s) = v.parse::<Status>() {
+            // "done"은 없앤 단계의 옛 라벨
+            if let Ok(s) = if v == "done" { Ok(Status::InProgress) } else { v.parse::<Status>() } {
                 status_from_label = Some(s);
             }
         }
@@ -679,8 +680,6 @@ fn label_color(name: &str) -> &'static str {
         "71717A"
     } else if name == "status:in_progress" {
         "D97706"
-    } else if name == "status:done" {
-        "059669"
     } else if name == "status:cancelled" {
         "A1A1AA"
     } else {

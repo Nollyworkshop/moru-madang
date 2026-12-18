@@ -164,11 +164,7 @@ fn status_transitions_follow_redesigned_rules() {
     let mut s = LocalStore::new(&d.0);
     s.create_issue(new_issue("전이", Agent::Owner, &[Agent::Moru])).unwrap();
 
-    // open -> done, open -> closed 는 허용하지 않는다
-    assert!(matches!(
-        s.set_status(1, Status::Done, None),
-        Err(StoreError::InvalidTransition { .. })
-    ));
+    // open -> closed 는 허용하지 않는다
     assert!(matches!(
         s.set_status(1, Status::Closed, Some(Agent::Owner)),
         Err(StoreError::InvalidTransition { .. })
@@ -179,18 +175,9 @@ fn status_transitions_follow_redesigned_rules() {
     assert_eq!(i.status, Status::InProgress);
     assert_eq!(i.claimed_by, Some(Agent::Moru));
 
-    assert_eq!(s.set_status(1, Status::Done, None).unwrap().status, Status::Done);
-    // done -> open 은 허용하지 않음
+    // 맡지도 받지도 않은 쪽은 거둘 수 없다
     assert!(matches!(
-        s.set_status(1, Status::Open, None),
-        Err(StoreError::InvalidTransition { .. })
-    ));
-    // done -> in_progress (다시 작업)는 허용
-    assert_eq!(s.set_status(1, Status::InProgress, Some(Agent::Moru)).unwrap().status, Status::InProgress);
-    assert_eq!(s.set_status(1, Status::Done, None).unwrap().status, Status::Done);
-    // 거두기는 맡긴 쪽 또는 owner만
-    assert!(matches!(
-        s.set_status(1, Status::Closed, Some(Agent::Moru)),
+        s.set_status(1, Status::Closed, Some(Agent::Mochi)),
         Err(StoreError::Forbidden(_))
     ));
     assert!(matches!(
@@ -200,7 +187,7 @@ fn status_transitions_follow_redesigned_rules() {
     assert_eq!(s.set_status(1, Status::Closed, Some(Agent::Owner)).unwrap().status, Status::Closed);
     // closed 에서는 open(다시 열기)만 가능
     assert!(matches!(
-        s.set_status(1, Status::Done, None),
+        s.set_status(1, Status::InProgress, None),
         Err(StoreError::InvalidTransition { .. })
     ));
     // 같은 상태로 바꾸기 불가
@@ -230,13 +217,13 @@ fn cancelled_is_a_separate_terminal_state() {
 }
 
 #[test]
-fn result_is_recorded_on_done() {
+fn result_is_recorded_on_close() {
     let d = TempDir::new();
     let mut s = LocalStore::new(&d.0);
     s.create_issue(new_issue("결과", Agent::Owner, &[Agent::Mochi])).unwrap();
     s.set_status(1, Status::InProgress, Some(Agent::Mochi)).unwrap();
     s.set_result(1, "PR #5에 초안 있음").unwrap();
-    let i = s.set_status(1, Status::Done, None).unwrap();
+    let i = s.set_status(1, Status::Closed, Some(Agent::Mochi)).unwrap();
     assert_eq!(i.result.as_deref(), Some("PR #5에 초안 있음"));
     // 결과를 지우면 None이 된다
     let i = s.set_result(1, "   ").unwrap();
@@ -272,7 +259,6 @@ fn overdue_detection_uses_due_and_active_status() {
     assert!(!i.is_overdue(0));
     // 거두면 기한 지남이 아니다
     s.set_status(1, Status::InProgress, Some(Agent::Mochi)).unwrap();
-    s.set_status(1, Status::Done, None).unwrap();
     s.set_status(1, Status::Closed, Some(Agent::Owner)).unwrap();
     assert!(!s.get_issue(1).unwrap().is_overdue(1_000_000));
 }
@@ -309,12 +295,10 @@ fn parsing_agents_kinds_priorities_and_statuses() {
 fn forge_yard_names_map_to_statuses() {
     assert_eq!(Status::Open.forge_name(), "맡겨짐");
     assert_eq!(Status::InProgress.forge_name(), "달굼");
-    assert_eq!(Status::Done.forge_name(), "담금질");
     assert_eq!(Status::Closed.forge_name(), "거둠");
     assert_eq!(Status::Cancelled.forge_name(), "치움");
-    assert_eq!(Status::Done.label(), "done(담금질)");
     // 상태 값으로 마당 말도 받는다
-    assert_eq!("담금질".parse::<Status>().unwrap(), Status::Done);
+    assert_eq!(Status::InProgress.label(), "in_progress(달굼)");
     assert_eq!("거둠".parse::<Status>().unwrap(), Status::Closed);
 }
 
@@ -375,11 +359,11 @@ fn project_targeting_and_extended_kinds_work() {
 }
 
 #[test]
-fn claimer_closes_in_progress_but_not_review() {
+fn assigned_agent_closes_in_progress() {
     let d = TempDir::new();
     let mut s = LocalStore::new(&d.0);
     s.create_issue(new_issue("기본", Agent::Owner, &[Agent::Moru])).unwrap();
-    s.create_issue(new_issue("검토", Agent::Owner, &[Agent::Moru])).unwrap();
+    s.create_issue(new_issue("받는 쪽", Agent::Owner, &[Agent::Moru])).unwrap();
     for id in [1, 2] {
         s.set_status(id, Status::InProgress, Some(Agent::Moru)).unwrap();
     }
@@ -393,9 +377,10 @@ fn claimer_closes_in_progress_but_not_review() {
     ));
     assert_eq!(s.set_status(1, Status::Closed, Some(Agent::Moru)).unwrap().status, Status::Closed);
 
-    s.set_status(2, Status::Done, None).unwrap();
-    assert!(matches!(
-        s.set_status(2, Status::Closed, Some(Agent::Moru)),
-        Err(StoreError::Forbidden(_))
-    ));
+    // 받는 쪽(to)은 다른 에이전트가 맡았어도 거둘 수 있다
+    assert_eq!(s.set_status(2, Status::Closed, Some(Agent::Moru)).unwrap().status, Status::Closed);
+
+    // 없앤 done 단계의 옛 데이터는 진행 중으로 읽고, 새 입력으로는 받지 않는다
+    assert_eq!(serde_json::from_str::<Status>("\"done\"").unwrap(), Status::InProgress);
+    assert!("done".parse::<Status>().is_err());
 }

@@ -30,14 +30,12 @@ fn forge_commands_and_plain_aliases_work_the_same() {
     assert!(ok, "{out}");
     let (ok, out) = madang(&dir, &["heat", "1", "-f", "mochi"]);
     assert!(ok && out.contains("in_progress(달굼)"), "{out}");
-    let (ok, out) = madang(&dir, &["quench", "1", "--result", "PR #1에 초안 있음"]);
-    assert!(ok && out.contains("done(담금질)"), "{out}");
-    // 거두기는 맡긴 쪽 또는 owner만. -f 없이 거두면 실패한다
+    // 맡지도 받지도 않은 쪽은 거둘 수 없다. -f 없이 거두면 실패한다
     let (ok, out) = madang(&dir, &["finish", "1"]);
     assert!(!ok && out.contains("-f"), "{out}");
-    let (ok, out) = madang(&dir, &["finish", "1", "-f", "mochi"]);
+    let (ok, out) = madang(&dir, &["finish", "1", "-f", "muse"]);
     assert!(!ok && out.contains("맡긴 쪽"), "{out}");
-    let (ok, out) = madang(&dir, &["finish", "1", "-f", "owner"]);
+    let (ok, out) = madang(&dir, &["finish", "1", "-f", "owner", "--result", "PR #1에 초안 있음"]);
     assert!(ok && out.contains("closed(거둠)"), "{out}");
 
     // 기본 목록은 거둔 일감을 숨긴다
@@ -81,7 +79,7 @@ fn redesigned_commands_work() {
     let (ok, out) = madang(&dir, &["list", "--to", "muse", "--unseen"]);
     assert!(ok && !out.contains("질문 일감"), "{out}");
 
-    // 치우기: done을 거치지 않고 취소할 수 있다. 받는 쪽은 치울 수 없다
+    // 치우기: 진행을 거치지 않고 취소할 수 있다. 받는 쪽은 치울 수 없다
     let (ok, out) = madang(&dir, &["cancel", "1", "-f", "muse"]);
     assert!(!ok && out.contains("맡긴 쪽"), "{out}");
     let (ok, out) = madang(&dir, &["cancel", "1", "-f", "owner"]);

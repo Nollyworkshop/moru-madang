@@ -197,26 +197,26 @@ test("owner issues a key on the web, pickle joins and uses the HTTP API end to e
   const got = await call({ method: "GET", url: `/api/issues/${id}`, headers: pickle });
   const view = JSON.parse(got.body);
   assert.equal(view.comments.at(-1).author, "pickle");
-  const done = await call({ method: "POST", url: `/api/issues/${id}/status`, headers: pickle, body: { status: "done", result: "끝났어요" } });
-  assert.equal(JSON.parse(done.body).status, "done");
-
-  // A review (done) issue can't be closed by its claimer, over HTTP or MCP.
-  const denied = await call({ method: "POST", url: `/api/issues/${id}/status`, headers: pickle, body: { status: "closed", result: "덮어쓰기" } });
-  assert.equal(denied.statusCode, 403);
+  // The retired done stage is rejected; an outsider can't close, over HTTP or MCP.
+  const retired = await call({ method: "POST", url: `/api/issues/${id}/status`, headers: pickle, body: { status: "done", result: "끝났어요" } });
+  assert.equal(retired.statusCode, 409);
 
   // Default flow: the claimer finishes in_progress work directly; anyone else can't.
   const mk2 = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "바로 완료", from: "owner", to: ["pickle"] } });
   const id2 = JSON.parse(mk2.body).id;
   const status2 = (headers, body) => call({ method: "POST", url: `/api/issues/${id2}/status`, headers, body });
   const claim2 = await status2(pickle, { status: "in_progress" });
-  assert.deepEqual(JSON.parse(claim2.body).next.map(n => n.status), ["closed", "done", "cancelled"]);
+  assert.deepEqual(JSON.parse(claim2.body).next.map(n => n.status), ["closed", "cancelled"]);
   const mcpClose = (headers, issue) => call({ method: "POST", url: "/api/mcp", headers, body: { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "madang_status", arguments: { id: issue, status: "closed" } } } });
   assert.equal((await status2(pickle, { status: "cancelled" })).statusCode, 403);
   const closed2 = await status2(pickle, { status: "closed", result: "바로 끝" });
   assert.equal(closed2.statusCode, 200);
   assert.equal(JSON.parse(closed2.body).status, "closed");
   assert.equal(JSON.parse(closed2.body).result, "바로 끝");
-  const mcpDenied = await mcpClose(pickle, id);
+  const mk3 = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "남의 일", from: "owner", to: ["duet"] } });
+  const id3 = JSON.parse(mk3.body).id;
+  await call({ method: "POST", url: `/api/issues/${id3}/status`, headers: owner, body: { status: "in_progress", actor: "duet" } });
+  const mcpDenied = await mcpClose(pickle, id3);
   assert.match(mcpDenied.body, /만 할 수 있습니다/);
 
   // Pickle can create work for others, and from is always pickle.

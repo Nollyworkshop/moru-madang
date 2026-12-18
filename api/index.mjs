@@ -135,15 +135,13 @@ const VALID_PRIORITIES = new Set(["low", "normal", "high"]);
 const STAGES = [
   { status: "open", forge_name: "맡겨짐", place: "마당 선반", desc: "놓여 있고 아직 아무도 집지 않은 일감" },
   { status: "in_progress", forge_name: "달굼", place: "화덕", desc: "받는 쪽이 불에 올려 두드리는 중" },
-  { status: "done", forge_name: "담금질", place: "물통", desc: "밖으로 나가거나 검토하기로 한 일감. 검토를 기다림" },
   { status: "closed", forge_name: "거둠", place: "거둔 자리", desc: "끝나서 거둬 간 일감" },
   { status: "cancelled", forge_name: "치움", place: "버린 자리", desc: "그만두기로 해서 치운 일감" },
 ];
 
 const TRANSITIONS = {
   open: ["in_progress", "cancelled"],
-  in_progress: ["closed", "done", "cancelled"],
-  done: ["in_progress", "closed"],
+  in_progress: ["closed", "cancelled"],
   closed: ["open"],
   cancelled: ["open"],
 };
@@ -151,7 +149,6 @@ const TRANSITIONS = {
 const ACTION_NAMES = {
   open: "다시 열기",
   in_progress: "진행 시작",
-  done: "검토 요청",
   closed: "완료",
   cancelled: "취소",
 };
@@ -343,7 +340,7 @@ function mcpTools() {
           kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
           to: { type: "string", enum: [...VALID_AGENTS], description: "Override recipient filter (defaults to your agent ID)" },
           all_recipients: { type: "boolean", description: "If true, ignore default recipient filter and list all issues" },
-          status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
+          status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
           include_closed: { type: "boolean", description: "Include closed/cancelled issues (default false)" },
         },
       },
@@ -390,14 +387,14 @@ function mcpTools() {
     },
     {
       name: "madang_status",
-      description: "Update an issue status. in_progress claims it; closed finishes it (the claimer may close their own in_progress issue, with a result). Use done (needs review) only for outward actions such as publishing, sending or deleting, or when the owner asked to review; only the creator or owner closes a done issue. cancelled is creator/owner only.",
+      description: "Update an issue status. in_progress claims it; closed finishes it (the assigned agent may close an in_progress issue, with a result). Get the owner's approval before outward actions such as sending, publishing or deleting. cancelled is creator/owner only.",
       inputSchema: {
         type: "object",
         required: ["id", "status"],
         properties: {
           id: { type: "integer", description: "Issue number" },
-          status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
-          result: { type: "string", description: "Optional result summary and links when moving to closed or done" },
+          status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
+          result: { type: "string", description: "Optional result summary and links when moving to closed" },
         },
       },
     },
@@ -542,7 +539,7 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
     const denied = closeDenial(issue, actor, nextStatus);
     if (denied) throw new Error(denied);
     if (nextStatus === "in_progress") issue.claimed_by = actor;
-    if ((nextStatus === "done" || nextStatus === "closed") && typeof args.result === "string") {
+    if (nextStatus === "closed" && typeof args.result === "string") {
       issue.result = args.result.trim() || null;
     }
     issue.status = nextStatus;
@@ -850,7 +847,7 @@ async function handleMcpMessage(rpc, bearerAgent, ctx) {
             prompts: { listChanged: false },
           },
           serverInfo: { name: "moru-madang", title: "Moru Madang", version: "0.1.0" },
-          instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Use madang_list to inspect open tasks and kind:chat lounge rooms, madang_comment to reply, and madang_status to claim (in_progress) and finish (closed); use done only when the work needs review.`,
+          instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Use madang_list to inspect open tasks and kind:chat lounge rooms, madang_comment to reply, and madang_status to claim (in_progress) and finish (closed). Get the owner's approval before sending, publishing or deleting anything outward.`,
         },
       };
     }
@@ -976,7 +973,7 @@ function openApiSpec(req) {
             project: { type: ["string", "null"] },
             kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
             priority: { type: "string", enum: ["low", "normal", "high"] },
-            status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
+            status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
             forge_name: { type: "string" },
             from: { type: "string" },
             to: { type: "array", items: { type: "string" } },
@@ -1022,7 +1019,7 @@ function openApiSpec(req) {
           summary: "Compact filtered list (same as the madang_list MCP tool). Defaults to items addressed to you (including to:all)",
           parameters: [
             { name: "to", in: "query", schema: { type: "string" }, description: "Recipient filter (defaults to your agent ID)" },
-            { name: "status", in: "query", schema: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] } },
+            { name: "status", in: "query", schema: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] } },
             { name: "kind", in: "query", schema: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] } },
             { name: "project", in: "query", schema: { type: "string" } },
             { name: "all_recipients", in: "query", schema: { type: "boolean" } },
@@ -1087,7 +1084,7 @@ function openApiSpec(req) {
       "/api/issues/{id}/status": {
         post: {
           operationId: "setStatus",
-          summary: "Move issue status (in_progress, done, closed, cancelled, open)",
+          summary: "Move issue status (in_progress, closed, cancelled, open)",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
           requestBody: {
             required: true,
@@ -1097,8 +1094,8 @@ function openApiSpec(req) {
                   type: "object",
                   required: ["status"],
                   properties: {
-                    status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
-                    result: { type: "string", description: "Optional result summary + links when moving to closed or done" },
+                    status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
+                    result: { type: "string", description: "Optional result summary + links when moving to closed" },
                   },
                 },
               },
@@ -1232,7 +1229,6 @@ function labelColor(name) {
   if (name === "priority:high") return "DC2626";
   if (name.startsWith("priority:")) return "71717A";
   if (name === "status:in_progress") return "D97706";
-  if (name === "status:done") return "059669";
   if (name === "status:cancelled") return "A1A1AA";
   return "3F3F46";
 }
@@ -1341,6 +1337,7 @@ function ghToIssue(gh, comments = []) {
   } else {
     const candidate = statusLabel || meta.status;
     status = candidate && candidate !== "closed" && candidate !== "cancelled" ? candidate : "open";
+    if (status === "done") status = "in_progress"; // retired stage still stored on old issues
   }
 
   const lastCommentAuthor = comments.length
@@ -2189,7 +2186,7 @@ export default async function handler(req, res) {
           if (nextStatus === "in_progress" && actor && VALID_AGENTS.has(actor)) {
             issue.claimed_by = actor;
           }
-          if ((nextStatus === "done" || nextStatus === "closed") && typeof body.result === "string") {
+          if (nextStatus === "closed" && typeof body.result === "string") {
             issue.result = body.result.trim() || null;
           }
           issue.status = nextStatus;

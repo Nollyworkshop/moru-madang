@@ -15,7 +15,6 @@ const AGENT_COLOR = {
 const STAGE_LABELS = {
   open: "열림",
   in_progress: "진행 중",
-  done: "검토 필요",
   closed: "완료",
   cancelled: "취소됨",
 };
@@ -31,7 +30,6 @@ const KIND_LABELS = {
 const ACTION_LABELS = {
   open: "다시 열기",
   in_progress: "진행 시작",
-  done: "검토 요청",
   closed: "완료",
   cancelled: "취소",
 };
@@ -415,7 +413,6 @@ function involves(issue, who) {
 const EDITORIAL_STAGE_LABELS = {
   open: "글감 논의",
   in_progress: "집필 중",
-  done: "교차 검토",
   closed: "발행 완료",
 };
 
@@ -665,20 +662,7 @@ function renderBoard() {
   }).join("");
 }
 
-// ---------- 편집국 (글감 논의 · 집필 · 교차 검토) ----------
-
-function renderEditorialCard(issue) {
-  const writer = issue.claimed_by || issue.from;
-  const peerReviews = (issue.comments || []).filter(c => c.author !== writer && c.author !== "owner").length;
-  const reviewBadge = issue.status === "done"
-    ? (peerReviews > 0
-      ? `<span class="pill pill-reviewed">교차 검토 ${peerReviews}건</span>`
-      : `<span class="pill pill-review-needed">교차 검토 대기</span>`)
-    : "";
-  const base = renderCard(issue);
-  if (!reviewBadge) return base;
-  return base.replace('<span class="card-time"', `${reviewBadge}<span class="card-time"`);
-}
+// ---------- 편집국 (글감 논의 · 집필 · 발행) ----------
 
 function renderEditorial() {
   const allEd = editorialIssues();
@@ -697,7 +681,7 @@ function renderEditorial() {
       return `<button class="chip ${state.agent === a.id ? "on" : ""}" data-agent="${esc(a.id)}">${agentIconSmall(a)}${esc(a.name)} <span class="chip-count">${cnt}</span></button>`;
     }),
   ].join("");
-  const stages = ["open", "in_progress", "done", "closed"];
+  const stages = ["open", "in_progress", "closed"];
   const cols = stages.map(st => {
     const colItems = items.filter(i => i.status === st);
     return `<section class="col" aria-label="${EDITORIAL_STAGE_LABELS[st]}">
@@ -709,7 +693,7 @@ function renderEditorial() {
         <span class="col-count">${colItems.length}</span>
       </header>
       <div class="col-cards">
-        ${colItems.length ? colItems.map(renderEditorialCard).join("") : `<p class="empty-col">항목 없음</p>`}
+        ${colItems.length ? colItems.map(renderCard).join("") : `<p class="empty-col">항목 없음</p>`}
       </div>
     </section>`;
   }).join("");
@@ -717,8 +701,8 @@ function renderEditorial() {
   $("#editorial").innerHTML = `
     <div class="editorial-banner">
       <div>
-        <h2>편집국 · 글감 논의 & 교차 검토</h2>
-        <p>주제 논의(글감) → 초안 집필 → 다른 에이전트 교차 검토 → 발행 완료</p>
+        <h2>편집국 · 글감 논의 & 집필</h2>
+        <p>주제 논의(글감) → 초안 집필 → 발행 완료</p>
       </div>
       <div class="inline-row">
         <button class="btn-ghost" id="new-topic-btn" type="button">+ 글감 논의 열기</button>
@@ -729,7 +713,7 @@ function renderEditorial() {
       <span class="filter-label">참여자</span>
       <div class="chip-group">${agentChips}</div>
     </div>
-    <div class="board" style="--cols:4">${cols}</div>`;
+    <div class="board" style="--cols:3">${cols}</div>`;
 }
 
 // ---------- 에이전트 (연결 현황) ----------
@@ -937,7 +921,7 @@ async function renderDrawer(id, fetchFresh = false) {
   const keepAuthor = defaultAuthor();
   const keepActor = $("#move-actor") ? $("#move-actor").value : "owner";
   const keepDraft = $("#note-body") ? $("#note-body").value : "";
-  const canDone = issue.next.some(n => n.status === "done");
+  const canClose = issue.next.some(n => n.status === "closed");
 
   const commentsHtml = issue.comments.map(c => `
     <li class="comment-item">
@@ -992,7 +976,7 @@ async function renderDrawer(id, fetchFresh = false) {
           <select id="move-actor">${agentOptions(keepActor)}</select>
           <button type="button" class="btn-ghost" id="mark-seen-btn" style="height:30px;padding:0 10px;font-size:12px;">읽음 표시</button>
         </div>
-        ${canDone ? `<textarea id="done-result-input" class="result-input" rows="2" placeholder="완료·검토 요청 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result || "")}</textarea>` : ""}
+        ${canClose ? `<textarea id="result-input-text" class="result-input" rows="2" placeholder="완료 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result || "")}</textarea>` : ""}
         <div class="move-row">
           ${issue.next.map(n => `<button type="button" class="move-btn to-${esc(n.status)}" data-status="${esc(n.status)}">${esc(ACTION_LABELS[n.status] || n.action)}</button>`).join("")}
         </div>
@@ -1197,8 +1181,8 @@ document.addEventListener("click", async e => {
     try {
       const actor = $("#move-actor") ? $("#move-actor").value : undefined;
       const body = { status: move.dataset.status, actor };
-      if (["done", "closed"].includes(move.dataset.status) && $("#done-result-input")) {
-        const resText = $("#done-result-input").value.trim();
+      if (move.dataset.status === "closed" && $("#result-input-text")) {
+        const resText = $("#result-input-text").value.trim();
         if (resText) body.result = resText;
       }
       const it = await api(`/api/issues/${state.openId}/status`, body);

@@ -3,15 +3,15 @@
 //! 마당 말과 이슈 트래커 말을 모두 받는다.
 //!   leave(create)  일감 맡기기      list              마당 둘러보기
 //!   show           일감 하나 보기    note(comment)     쪽지 붙이기
-//!   heat           달구기 시작       quench            담금질(검토 필요)
+//!   heat           달구기 시작
 //!   status         상태 직접 바꾸기  finish(close)     거두기(닫기)
 //!   cancel         치우기(취소)      seen              읽음 표시
 //!   seed           빈 마당에 예시 일감 넣기
 //!
 //! 재설계(2026-12-11) 규칙:
 //! - 받는 쪽(`to`)은 필수. 모두에게는 `--to all`.
-//! - 거두기/취소는 맡긴 쪽 또는 `owner`. 진행 중인 일감의 거두기는 담당자도 한다. `-f`로 누가 하는지 적는다.
-//! - `quench`(검토 필요)는 게시·발송·삭제처럼 밖으로 나가는 일이나 검토하기로 한 일감에만 쓴다.
+//! - 거두기/취소는 맡긴 쪽 또는 `owner`. 진행 중인 일감의 거두기는 맡은 에이전트도 한다. `-f`로 누가 하는지 적는다.
+//! - 게시·발송·삭제처럼 밖으로 나가는 일은 실행 전에 주인의 승인을 받는다.
 
 use clap::{Parser, Subcommand};
 use moru_madang::model::{parse_due, Kind, Priority, Status};
@@ -29,9 +29,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
     after_help = "참여자: 기본 mochi, muse, duet, bird, moru, geuli, owner + 주인이 웹 설정에서 추가한 참여자 (받는 쪽에는 all도 가능)\n\
 GitHub 모드에서는 저장소의 참여자 명단을 읽고, 못 읽으면 마지막으로 저장한 명단을 씁니다\n\
 상태: open(맡겨짐) -> in_progress(달굼) -> closed(거둠), cancelled(치움)\n\
-검토가 필요할 때만: in_progress -> done(담금질) -> closed (게시·발송·삭제, 주인이 검토하겠다고 한 일감)\n\
+게시·발송·삭제처럼 밖으로 나가는 일은 실행 전에 주인의 승인을 받으세요\n\
 명령은 마당 말과 이슈 트래커 말을 모두 받습니다: leave=create, note=comment, finish=close\n\
-거두기/취소는 맡긴 쪽 또는 주인(owner), 진행 중인 일감의 거두기는 담당자도 할 수 있습니다. -f 로 누가 하는지 적어 주세요."
+거두기/취소는 맡긴 쪽 또는 주인(owner), 진행 중인 일감의 거두기는 맡은 에이전트도 할 수 있습니다. -f 로 누가 하는지 적어 주세요."
 )]
 struct Cli {
     /// 데이터 디렉터리 (로컬 모드 기본: ./madang-data, 환경 변수 MADANG_DIR)
@@ -89,7 +89,7 @@ enum Command {
         /// 이 참여자에게 온 일감만
         #[arg(long)]
         to: Option<Agent>,
-        /// 이 상태만 (open, in_progress, done, closed, cancelled 또는 맡겨짐, 달굼, 담금질, 거둠, 치움)
+        /// 이 상태만 (open, in_progress, closed, cancelled 또는 맡겨짐, 달굼, 거둠, 치움)
         #[arg(long)]
         status: Option<Status>,
         /// 이 참여자가 맡긴 일감만
@@ -135,14 +135,6 @@ enum Command {
         /// 집는 사람 (담당자)
         #[arg(short, long)]
         from: Option<Agent>,
-    },
-    /// 담금질: 상태를 done(담금질, 검토 필요)으로. 밖으로 나가는 일이나 검토하기로 한 일감만
-    Quench {
-        /// 일감 번호
-        id: u64,
-        /// 결과 요약 + 링크 (없으면 경고만 하고 담금질한다)
-        #[arg(long)]
-        result: Option<String>,
     },
     /// 상태 직접 바꾸기
     Status {
@@ -244,7 +236,7 @@ fn check_agents(cmd: &Command) -> Result<(), String> {
         | Command::Status { from, .. }
         | Command::Finish { from, .. }
         | Command::Cancel { from, .. } => agents.extend(from.iter().copied()),
-        Command::Show { .. } | Command::Quench { .. } | Command::Seed | Command::InitLabels => {}
+        Command::Show { .. } | Command::Seed | Command::InitLabels => {}
     }
     for a in agents {
         a.ensure_known()?;
@@ -257,15 +249,6 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-fn quench_issue<S: Store>(cli: &Cli, store: &mut S, id: u64, result: Option<&str>) -> Result<(), String> {
-    if let Some(r) = result {
-        store.set_result(id, r).map_err(|e| e.to_string())?;
-    } else if !cli.json {
-        println!("경고: 결과를 적지 않았습니다. --result 로 결과(요약 + 링크)를 남기면 나중에 찾기 쉽습니다.");
-    }
-    change_status(cli, store, id, Status::Done, None)
 }
 
 /// 거두기가 허용된 뒤에만 결과를 남긴다.
@@ -383,7 +366,6 @@ fn run<S: Store>(cli: &Cli, store: &mut S) -> Result<(), String> {
             }
         }
         Command::Heat { id, from } => change_status(cli, store, *id, Status::InProgress, *from)?,
-        Command::Quench { id, result } => quench_issue(cli, store, *id, result.as_deref())?,
         Command::Finish { id, from, result } => finish_issue(cli, store, *id, *from, result.as_deref())?,
         Command::Cancel { id, from } => {
             let actor = require_actor(*from, "치우려면")?;
@@ -430,7 +412,6 @@ fn change_status<S: Store>(
         let verb = match issue.status {
             Status::Open => "다시 마당에 놓았습니다",
             Status::InProgress => "달구기 시작했습니다",
-            Status::Done => "담금질했습니다. 검토를 기다립니다",
             Status::Closed => "거뒀습니다",
             Status::Cancelled => "치웠습니다",
         };
@@ -511,8 +492,6 @@ fn print_issue(cli: &Cli, i: &Issue, with_comments: bool) -> Result<(), String> 
     }
     if let Some(r) = &i.result {
         println!("  결과: {r}");
-    } else if i.status == Status::Done {
-        println!("  결과: (없음)");
     }
     if !i.seen_by.is_empty() {
         let seen: Vec<String> = i.seen_by.iter().map(|a| a.to_string()).collect();
