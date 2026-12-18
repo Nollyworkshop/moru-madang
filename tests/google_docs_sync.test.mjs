@@ -206,33 +206,60 @@ test("Apps Script preserves the outbox and retries publication after a Docs revi
   assert.match(text, /#새글 새 제목\n본문 \(마당에 올림\)/);
 });
 
-test("Apps Script callback authenticates and reports sync failures", () => {
+test("Apps Script authenticates both phases and skips repeated successful calls within 60 seconds", () => {
   const source = readFileSync(new URL("../integrations/google-docs/Code.gs", import.meta.url), "utf8");
-  let secret = "callback-secret";
+  const props = new Map([
+    ["MADANG_SYNC_KEY", "callback-secret"],
+    ["MADANG_ORIGIN", "https://madang.test"],
+    ["MADANG_DOCS_LINKS", JSON.stringify([{ documentId: "doc", token: "test-token" }])],
+  ]);
   let calls = 0;
   let fail = false;
+  let now = 100000;
+  let locked = false;
   const context = vm.createContext({
-    PropertiesService: { getScriptProperties: () => ({ getProperty: () => secret }) },
+    Date: { now: () => now },
+    PropertiesService: { getScriptProperties: () => ({
+      getProperty: key => props.get(key),
+      setProperty: (key, value) => props.set(key, value),
+    }) },
+    LockService: { getScriptLock: () => ({
+      tryLock: () => { assert.equal(locked, false); locked = true; return true; },
+      releaseLock: () => { assert.equal(locked, true); locked = false; },
+    }) },
     ContentService: {
       MimeType: { JSON: "json" },
       createTextOutput: value => ({ setMimeType: () => JSON.parse(value) }),
     },
     runSync: () => {
+      assert.equal(locked, true);
       calls++;
       if (fail) throw new Error("busy");
+      return [];
     },
   });
-  vm.runInContext(source + "\nsyncMadangDocs = runSync;", context);
-  const request = key => context.doPost({ postData: { contents: JSON.stringify({ key }) } });
-  assert.equal(context.doPost({}).ok, false);
-  assert.equal(request("wrong").ok, false);
+  vm.runInContext(source + "\nsyncMadangDocument = runSync;", context);
+  const request = (key, phase) => context.doPost({ postData: { contents: JSON.stringify({ key, phase }) } });
+  const secret = "callback-secret";
+  assert.equal(context.doPost({}).error, "unauthorized");
+  assert.equal(request("wrong", "start").error, "unauthorized");
+  assert.equal(request(secret).error, "invalid_phase");
   assert.equal(calls, 0);
-  assert.equal(request(secret).ok, true);
-  fail = true;
-  assert.equal(request(secret).error, "sync_failed");
-  secret = null;
-  assert.equal(request(null).ok, false);
+  assert.deepEqual(request(secret, "start"), { ok: true, skipped: false });
+  assert.deepEqual(request(secret, "start"), { ok: true, skipped: true });
+  now += 1000;
+  assert.deepEqual(request(secret, "finish"), { ok: true, skipped: false });
+  assert.deepEqual(request(secret, "finish"), { ok: true, skipped: true });
   assert.equal(calls, 2);
+  now += 3600000;
+  fail = true;
+  assert.equal(request(secret, "start").error, "sync_failed");
+  fail = false;
+  assert.deepEqual(request(secret, "start"), { ok: true, skipped: false });
+  assert.equal(locked, false);
+  props.delete("MADANG_SYNC_KEY");
+  assert.equal(request(secret, "finish").error, "unauthorized");
+  assert.equal(calls, 4);
 });
 
 test("Apps Script hourly trigger uses the confirmed minute and rejects duplicates", () => {

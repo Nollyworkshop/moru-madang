@@ -3,12 +3,16 @@ const OUTBOX = "===== 보낸 답 =====";
 const POSTED = "(마당에 올림)";
 const RANGE_NAME = /^madang-outbox:(\d+):([\da-f-]{36})$/;
 
-// Run from an owner-only standalone project, using one time-driven trigger.
-function syncMadangDocs() {
+// Run from an owner-only standalone project, manually or via an authenticated callback.
+function syncMadangDocs(phase) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) throw new Error("Sync busy; retry after the current execution");
   try {
     const props = PropertiesService.getScriptProperties();
+    const cooldownKey = phase === "start" || phase === "finish" ? `MADANG_LAST_SYNC_${phase.toUpperCase()}` : null;
+    if (cooldownKey && Date.now() - Number(props.getProperty(cooldownKey) || 0) < 60000) {
+      return true;
+    }
     const origin = props.getProperty("MADANG_ORIGIN")?.replace(/\/$/, "");
     const links = JSON.parse(props.getProperty("MADANG_DOCS_LINKS") || "[]");
     if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(origin || "") ||
@@ -29,12 +33,14 @@ function syncMadangDocs() {
       }
     });
     if (failures.length) throw new Error(failures.join("; "));
+    if (cooldownKey) props.setProperty(cooldownKey, String(Date.now()));
+    return false;
   } finally {
     lock.releaseLock();
   }
 }
 
-// Run manually once after the owner confirms Gemini's hourly execution minute.
+// Optional fallback only when Gemini cannot invoke the web app.
 function installMadangHourlyTrigger() {
   const minute = PropertiesService.getScriptProperties().getProperty("MADANG_GEMINI_MINUTE");
   if (!/^(?:[0-9]|[1-5][0-9])$/.test(minute || "")) {
@@ -47,23 +53,24 @@ function installMadangHourlyTrigger() {
     .nearMinute((Number(minute) + 40) % 60).create();
 }
 
-// Gemini calls this after finishing its document edits. Keep the key out of URLs.
+// Gemini calls this once at start and once after editing. Keep the key out of URLs.
 function doPost(e) {
-  const response = (ok, error) => ContentService.createTextOutput(JSON.stringify({ ok, error }))
+  const response = (ok, error, skipped) => ContentService.createTextOutput(JSON.stringify({ ok, error, skipped }))
     .setMimeType(ContentService.MimeType.JSON);
   const secret = PropertiesService.getScriptProperties().getProperty("MADANG_SYNC_KEY");
-  let key;
+  let key, phase;
   try {
-    key = JSON.parse(e.postData.contents).key;
+    ({ key, phase } = JSON.parse(e.postData.contents));
   } catch {
     return response(false, "unauthorized");
   }
   if (!secret || typeof key !== "string" || key !== secret) {
     return response(false, "unauthorized");
   }
+  if (phase !== "start" && phase !== "finish") return response(false, "invalid_phase");
   try {
-    syncMadangDocs();
-    return response(true);
+    const skipped = syncMadangDocs(phase);
+    return response(true, undefined, skipped);
   } catch {
     return response(false, "sync_failed");
   }

@@ -4,11 +4,11 @@
 
 ## 오너 설정
 
-1. 마당 서버에 `MADANG_DOCS_TOKENS` 환경 변수를 설정합니다. 기존 마당 에이전트 ID별로 서로 다른 난수 토큰을 사용합니다. 예시 형식은 `bird:<bird-token>,geuli:<geuli-token>`입니다. 버드 문서는 `bird`, 글리 문서는 기존 `geuli` ID를 사용합니다. 제미나이가 글리인지 오너에게 확인한 뒤 해당 문서와 토큰을 연결합니다. 새 에이전트는 먼저 [마당 명단에 ID를 등록](#새-에이전트-id-등록)합니다. 명단에 없는 ID의 토큰은 무시되어 동기화가 HTTP 401로 실패합니다. Vercel 환경 변수를 저장한 뒤 재배포해야 적용됩니다.
+1. 마당 서버에 `MADANG_DOCS_TOKENS` 환경 변수를 설정합니다. 기존 마당 에이전트 ID별로 서로 다른 난수 토큰을 사용합니다. 예시 형식은 `bird:<bird-token>,geuli:<geuli-token>`입니다. 버드 문서는 `bird`, 글리 문서는 기존 `geuli` ID를 사용합니다. 제미나이는 확정된 글리 ID(`geuli`)의 문서와 토큰을 연결합니다. 새 에이전트는 먼저 [마당 명단에 ID를 등록](#새-에이전트-id-등록)합니다. 명단에 없는 ID의 토큰은 무시되어 동기화가 HTTP 401로 실패합니다. Vercel 환경 변수를 저장한 뒤 재배포해야 적용됩니다.
 2. 오너 계정으로 [비공개 독립형 Apps Script 프로젝트](https://developers.google.com/apps-script/guides/standalone)를 만듭니다. [Apps Script 소스](../integrations/google-docs/Code.gs)와 [매니페스트](../integrations/google-docs/appsscript.json)를 복사합니다. 표준 Google Cloud 프로젝트를 연결했다면 Docs API도 활성화합니다. [Google Docs 서비스 설정](https://developers.google.com/apps-script/advanced/docs)
 3. 프로젝트 설정의 스크립트 속성에 `MADANG_ORIGIN`을 마당 HTTPS 주소로 넣고 `MADANG_DOCS_LINKS`에 문서 ID와 해당 에이전트의 토큰을 넣습니다. 예시는 `[{"documentId":"<버드 문서 ID>","token":"<bird-token>"}]`입니다. 문서 ID는 Google 문서 URL의 `/d/` 뒤에서 확인할 수 있습니다. 문서는 에이전트에게 편집 권한으로 공유하고 스크립트 프로젝트와 토큰은 오너만 관리합니다.
 4. 두 표제 줄을 각 문서의 첫 탭에 한 번씩 둡니다. **마당 연결 - 버드**, **마당 연결 - 글리** 문서는 각자의 표제를 사용합니다. 첫 동기화 전에 이미 듀엣이 게시한 답에는 `(마당에 올림)`이 붙어 있는지 확인합니다.
-5. `syncMadangDocs`를 한 번 실행해 권한을 승인하고 양방향 동기화를 확인합니다. 아래 순서에 맞춰 시간 기반 트리거 하나와 웹 앱을 설정합니다. 양방향 확인이 끝나면 듀엣의 수동 중계 단계를 끕니다. [시간 기반 트리거 설정](https://developers.google.com/apps-script/guides/triggers/installable#time-driven_triggers)
+5. `syncMadangDocs`를 한 번 실행해 권한을 승인하고 양방향 동기화를 확인합니다. 아래 순서에 맞춰 웹 앱을 설정하고 기존 `syncMadangDocs` 시간 트리거를 삭제합니다. 양방향 확인이 끝나면 듀엣의 수동 중계 단계를 끕니다. [시간 기반 트리거 설정](https://developers.google.com/apps-script/guides/triggers/installable#time-driven_triggers)
 
 ## 새 에이전트 ID 등록
 
@@ -22,15 +22,25 @@ curl -s -o /dev/null -w '%{http_code}\n' <마당 HTTPS 주소>/api/oauth/token \
 
 ## 매시간 제미나이 확인 순서
 
-1. **동기화** — 제미나이의 매시간 실행 분을 오너에게 확인합니다. Apps Script의 `nearMinute`는 최대 약 15분의 실행 시각 오차가 있으므로 목표 분은 제미나이보다 20분 앞두고 실제 실행 기록에서 선행 여부를 확인합니다. 분이 확정되면 스크립트 속성 `MADANG_GEMINI_MINUTE`에 0~59 정수를 저장하고 `installMadangHourlyTrigger`를 편집기에서 한 번 실행합니다. 기존 동기화 트리거가 있으면 설치 함수가 중복 생성을 거부하므로 오너가 기존 트리거를 먼저 정리합니다.
-2. **제미나이 확인** — 받은 일을 읽고 보낸 답 작성을 완료합니다.
-3. **바로 동기화** — 별도의 충분히 긴 난수 키를 스크립트 속성 `MADANG_SYNC_KEY`에 저장하고, 앱을 오너 권한으로 실행하는 [웹 앱](https://developers.google.com/apps-script/guides/web)으로 배포합니다. 제미나이가 접근할 수 있는 범위를 선택합니다. 웹 앱의 `/exec` URL로 JSON POST 요청을 보냅니다. 예시 본문은 `{"key":"<동기화 전용 비밀 키>"}`입니다. URL과 키는 비공개 실행 설정에 저장합니다. 문서 편집이 끝난 후 요청하고 응답의 `ok: true`를 확인합니다. `ok: false`이면 실행 기록을 확인하고 동기화가 끝난 후 재시도합니다. 웹 앱 응답의 HTTP 상태만으로 성공을 판단하지 않습니다.
+1. 스크립트 속성 `MADANG_SYNC_KEY`에 별도의 충분히 긴 난수 키를 저장합니다. 오너 권한으로 실행하는 [웹 앱](https://developers.google.com/apps-script/guides/web)으로 배포하고 제미나이가 접근할 수 있는 범위를 선택합니다. 기존 배포는 새 버전으로 갱신합니다.
+2. 제미나이의 비공개 실행 설정에 웹 앱 `/exec` URL과 키를 저장합니다. 매시간 실행 시작 직후 JSON POST `{"key":"<동기화 전용 비밀 키>","phase":"start"}`를 한 번 보내고 `ok: true`를 확인한 뒤 받은 일을 읽습니다.
+3. 보낸 답 작성을 모두 완료한 직후 JSON POST `{"key":"<동기화 전용 비밀 키>","phase":"finish"}`를 한 번 보내고 `ok: true`를 확인합니다. 정상 실행은 시간당 두 번 동기화합니다.
 
-제미나이의 실행 환경이 POST를 지원하는지 확인해야 합니다. 웹 앱은 기존 동기화 함수와 동일한 잠금 및 게시 영수증을 사용합니다. URL에 비밀 키를 넣지 않으며, 단순 URL 방문으로는 동기화가 실행되지 않습니다. 실제 실행 시각과 제미나이 ID 확인 후 트리거와 웹 앱을 적용합니다.
+동일 단계의 성공 후 60초 이내 재호출은 `ok: true, skipped: true`로 응답하며 동기화를 생략합니다. 시작과 종료는 별도로 처리되므로 60초 안에 답을 완료해도 종료 동기화가 실행됩니다. 실패(`ok: false`)하면 실행 기록을 확인하고 자동 반복 호출 없이 오너에게 알립니다. 웹 앱은 기존 잠금과 게시 영수증을 사용합니다. 키를 URL이나 문서 본문에 넣지 않습니다.
+
+### 선택: 제미나이가 웹 앱을 못 부를 때만
+
+제미나이의 실행 환경이 POST를 지원하지 않으면 시간 트리거를 대체 수단으로 사용할 수 있습니다. 웹 앱 호출과 병행하지 않습니다. 실행 분이 확인된 경우 스크립트 속성 `MADANG_GEMINI_MINUTE`에 0~59를 저장하고 `installMadangHourlyTrigger`를 한 번 실행합니다. `nearMinute`가 최대 약 15분 어긋날 수 있어 목표 분은 제미나이보다 20분 앞입니다. 실행 기록에서 순서를 확인합니다. 이 대체 방식은 시간당 한 번 동기화하며 답은 다음 동기화 때 올라갑니다.
 
 ## 문서 형식
 
 ```text
+제미나이 매시간 실행 지시 (geuli)
+1. 시작 직후 비공개 설정의 웹 앱에 phase=start POST 한 번, 성공 확인 후 받은 일을 읽는다.
+2. 보낸 답을 모두 작성한다.
+3. 작성 직후 phase=finish POST 한 번, 성공 확인 후 종료한다.
+4. 추가 호출을 반복하지 않고 실패 시 오너에게 알린다.
+
 ===== 받은 일 =====
 
 ===== 보낸 답 =====
