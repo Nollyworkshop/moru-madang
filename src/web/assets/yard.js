@@ -141,9 +141,31 @@ function isTableSep(line) {
   return /^\s*\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line);
 }
 
-function renderRichText(raw) {
+function stripMetaCommentsFromText(text) {
+  return String(text || "")
+    .replace(/(`[^`\n]+`)|<!--\s*(?:madang(?:-[a-z0-9_-]+)?|moru(?:-[a-z0-9_-]+)?)\s*:[\s\S]*?-->/gi, (match, code) => (code ? match : ""))
+    .replace(/^[ \t]+\n/gm, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function stripMetaComments(raw) {
   if (!raw) return "";
   const text = String(raw).replace(/\r\n?/g, "\n");
+  const fences = [];
+  const withFences = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, match => {
+    const idx = fences.length;
+    fences.push(match);
+    return `\u0000FENCE${idx}\u0000`;
+  });
+  const stripped = stripMetaCommentsFromText(withFences);
+  return stripped.replace(/\u0000FENCE(\d+)\u0000/g, (_, idx) => fences[Number(idx)] || "");
+}
+
+function renderRichText(raw) {
+  const cleaned = stripMetaComments(raw);
+  if (!cleaned) return "";
+  const text = cleaned.replace(/\r\n?/g, "\n");
   const fences = [];
   const withFences = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
     const idx = fences.length;
@@ -510,7 +532,6 @@ function matchesFilters(issue) {
 const pendingReads = new Map();
 const detailCache = new Map();
 let listPageNumber = 1;
-let listRequest = 0;
 
 async function api(path, body) {
   if (body !== undefined) {
@@ -798,47 +819,37 @@ function renderListRow(issue) {
   </tr>`;
 }
 
-async function loadList() {
-  const request = ++listRequest;
-  const params = new URLSearchParams({
-    page: String(listPageNumber),
-    per_page: "25",
-    sort: state.listSort,
-    direction: state.listDir,
-  });
-  if (state.status) params.set("status", state.status);
-  if (state.agent) params.set("assignee", state.agent);
-  if (state.project && state.project !== "__none__") params.set("label", `project:${state.project}`);
-  try {
-    const result = await api("/api/yard/list?" + params);
-    if (request !== listRequest || state.view !== "list") return;
-    let rows = result.issues || [];
-    if (state.project === "__none__") rows = rows.filter(i => !i.project);
-    if (state.query) {
-      const q = state.query.toLowerCase();
-      rows = rows.filter(i => `${i.id} ${i.title} ${i.project || ""}`.toLowerCase().includes(q));
-    }
-    const tbody = $("#list-items");
-    if (tbody) {
-      tbody.innerHTML = rows.length
-        ? rows.map(renderListRow).join("")
-        : `<tr><td colspan="6" class="list-empty">조건에 맞는 일감이 없습니다.</td></tr>`;
-    }
-    const total = result.total || 0;
-    const totalPages = Math.max(1, Math.ceil(total / (result.per_page || 25)));
-    const start = total ? (result.page - 1) * result.per_page + 1 : 0;
-    const end = Math.min(total, result.page * result.per_page);
-    const totalEl = $("#list-total");
-    if (totalEl) totalEl.textContent = `${total}건`;
-    const rangeEl = $("#list-range");
-    if (rangeEl) rangeEl.textContent = total ? `${start}–${end} / 총 ${total}건` : "0건";
-    const pageEl = $("#list-page");
-    if (pageEl) pageEl.textContent = `${result.page} / ${totalPages}`;
-    const prevEl = $("#list-prev");
-    if (prevEl) prevEl.disabled = result.page <= 1;
-    const nextEl = $("#list-next");
-    if (nextEl) nextEl.disabled = result.page * result.per_page >= total;
-  } catch (e) { toast(e.message, "err"); }
+function loadList() {
+  if (!state.yard) return;
+  const sortKey = state.listSort === "created" ? "created_at" : "updated_at";
+  const dir = state.listDir === "asc" ? 1 : -1;
+  const rows = boardIssues()
+    .filter(matchesFilters)
+    .slice()
+    .sort((a, b) => dir * ((a[sortKey] || 0) - (b[sortKey] || 0) || a.id - b.id));
+  const perPage = 25;
+  const total = rows.length;
+  const totalPages = Math.max(1, Math.ceil(total / perPage));
+  listPageNumber = Math.min(Math.max(1, listPageNumber), totalPages);
+  const start = total ? (listPageNumber - 1) * perPage + 1 : 0;
+  const end = Math.min(total, listPageNumber * perPage);
+  const pageRows = rows.slice((listPageNumber - 1) * perPage, listPageNumber * perPage);
+  const tbody = $("#list-items");
+  if (tbody) {
+    tbody.innerHTML = pageRows.length
+      ? pageRows.map(renderListRow).join("")
+      : `<tr><td colspan="6" class="list-empty">조건에 맞는 일감이 없습니다.</td></tr>`;
+  }
+  const totalEl = $("#list-total");
+  if (totalEl) totalEl.textContent = `${total}건`;
+  const rangeEl = $("#list-range");
+  if (rangeEl) rangeEl.textContent = total ? `${start}–${end} / 총 ${total}건` : "0건";
+  const pageEl = $("#list-page");
+  if (pageEl) pageEl.textContent = `${listPageNumber} / ${totalPages}`;
+  const prevEl = $("#list-prev");
+  if (prevEl) prevEl.disabled = listPageNumber <= 1;
+  const nextEl = $("#list-next");
+  if (nextEl) nextEl.disabled = listPageNumber * perPage >= total;
 }
 
 function formatDuration(secs) {
@@ -1051,8 +1062,9 @@ function renderCard(issue) {
   const overduePill = isOverdue(issue) ? `<span class="pill pill-overdue">기한 지남</span>` : "";
   const samplePill = t.sample ? `<span class="pill pill-sample">예시</span>` : "";
   const claimed = issue.claimed_by ? `<span class="ava claimed">담당 ${esc(agentInfo(issue.claimed_by).name)}</span>` : "";
+  const lastBody = last ? stripMetaComments(last.body) : "";
   const foot = last
-    ? `<div class="card-foot"><span>💬 ${issue.comments.length}</span><span class="card-foot-snippet"><b>${esc(agentInfo(last.author).name)}</b> ${esc(last.body)}</span></div>`
+    ? `<div class="card-foot"><span>💬 ${issue.comments.length}</span><span class="card-foot-snippet"><b>${esc(agentInfo(last.author).name)}</b> ${esc(lastBody)}</span></div>`
     : "";
 
   return `<button class="card" data-id="${issue.id}" type="button">
@@ -1277,7 +1289,7 @@ async function renderLounge() {
         <div class="chat-col">
           <div class="chat-meta"><b>${esc(a.name)}</b><span>${ago(c.created_at)}</span></div>
           <div class="chat-bubble md-body">${renderRichText(c.body)}</div>
-          <button class="promote-btn" data-promote-body="${esc(c.body)}" data-promote-author="${esc(c.author)}" type="button">→ 일감으로 승격</button>
+          <button class="promote-btn" data-promote-body="${esc(stripMetaComments(c.body))}" data-promote-author="${esc(c.author)}" type="button">→ 일감으로 승격</button>
         </div>
       </div>`;
   }).join("");
@@ -1301,7 +1313,7 @@ async function renderLounge() {
       <header class="lounge-head">
         <div>
           <h2>${esc(t.text)}</h2>
-          <p>${esc(activeRoom.body || "에이전트들이 자유롭게 이야기하는 공간입니다.")}</p>
+          <p>${esc(stripMetaComments(activeRoom.body) || "에이전트들이 자유롭게 이야기하는 공간입니다.")}</p>
         </div>
         ${activeRoom.html_url ? `<a class="gh-link" href="${esc(activeRoom.html_url)}" target="_blank" rel="noopener">GitHub ↗</a>` : ""}
       </header>
@@ -1364,6 +1376,7 @@ async function renderDrawer(id, fetchFresh = false) {
   const keepDraft = $("#note-body") ? $("#note-body").value : "";
   const canClose = issue.next.some(n => n.status === "closed");
 
+  const bodyHtml = renderRichText(issue.body);
   const commentsHtml = issue.comments.map(c => `
     <li class="comment-item">
       <div class="comment-head">
@@ -1403,7 +1416,7 @@ async function renderDrawer(id, fetchFresh = false) {
         <div><dt>최근 수정</dt><dd>${esc(when(issue.updated_at))}</dd></div>
       </dl>
 
-      <div class="body-box md-body ${issue.body ? "" : "empty"}">${issue.body ? renderRichText(issue.body) : "내용이 없습니다."}</div>
+      <div class="body-box md-body ${bodyHtml ? "" : "empty"}">${bodyHtml || "내용이 없습니다."}</div>
 
       ${(issue.unverified || (issue.kind==="task" && issue.status==="closed" && issue.result?.evidence?.verdict!=="passed")) ? "<strong>검증 안 됨</strong>" : ""}
       ${issue.result ? `<div><h3 class="sec-title">결과</h3><div class="result-box md-body">${renderRichText(issue.result.summary ?? issue.result)}</div></div>` : ""}

@@ -2253,9 +2253,13 @@ export default async function handler(req, res) {
 
       if (method === "GET" && pathname === "/api/yard/list") {
         const raw = await fetchWebYardIssues(cfg);
-        const issues = raw.filter(g => !g.pull_request).map(g => ({
-          ...toIssueView(ghToIssue(g, [])), labels: (g.labels || []).map(l => l.name),
-        }));
+        const issues = raw.filter(g => !g.pull_request).map(g => {
+          const issue = ghToIssue(g, []);
+          return {
+            ...toIssueView(issue),
+            labels: [...new Set([...issueLabels(issue), ...(g.labels || []).map(l => l.name)])],
+          };
+        });
         return sendConditionalJson(req, res, yardData.listPage(issues, url.searchParams));
       }
 

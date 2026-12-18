@@ -116,3 +116,157 @@ test("web UI applies initial fallback on uploaded avatar failure across all surf
   assert.equal(fallback.hidden, false);
   assert.equal(classes.has("is-moru"), false);
 });
+
+test("web UI hides metadata HTML comments and madang JSON blocks in drawer body and comments while preserving code spans", async () => {
+  const source = readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) {
+      elements.set(selector, {
+        value: "", innerHTML: "", textContent: "", hidden: false,
+        dataset: {}, addEventListener() {}, setAttribute() {},
+      });
+    }
+    return elements.get(selector);
+  };
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], addEventListener() {}, title: "", body: { dataset: {} } },
+    window: { addEventListener() {} },
+    location: { hash: "", search: "" },
+    setInterval() {},
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: () => new Promise(() => {}),
+    fixture: {
+      agents: [{ id: "moru", name: "모루", role: "로컬 모루 앱" }, { id: "owner", name: "주인", role: "사람" }],
+      profiles: { brandName: "모루 마당", brandAvatar: "mo", agents: {} },
+      stages: [{ status: "open", forge_name: "맡겨짐" }],
+      issues: [{
+        id: 248,
+        area: "board",
+        title: "메타 주석 숨김 테스트",
+        body: [
+          "<!-- madang-author: moru -->",
+          "<!-- moru-hq-request: subreq-f54c6dee-cbb2-4acc-98f6-c03b23361ef9 -->",
+          "실제 본문 내용과 `<!-- madang-author: moru -->` 인라인 코드",
+          "",
+          "```html",
+          "<!-- madang: {\"status\":\"open\"} -->",
+          "```",
+          "",
+          "<!-- madang: {\"from\":\"moru\",\"status\":\"open\"} -->",
+        ].join("\n"),
+        project: "moru-control",
+        kind: "task",
+        priority: "normal",
+        status: "open",
+        from: "moru",
+        to: ["moru"],
+        claimed_by: null,
+        updated_at: 1_800_000_000,
+        created_at: 1_800_000_000,
+        labels: ["project:moru-control", "status:open"],
+        next: [{ status: "in_progress", action: "진행 시작" }],
+        comments: [{
+          id: 1,
+          author: "moru",
+          created_at: 1_800_000_100,
+          body: "<!-- madang-author: moru -->\n<!-- moru-hq-request: req-1 -->\n댓글 본문\n<!-- madang: {\"k\":1} -->",
+        }],
+      }],
+      auth: { enabled: false },
+    },
+  };
+  const app = runInNewContext(
+    `${source}\nstate.yard = fixture; ({ stripMetaComments, renderRichText, renderDrawer })`,
+    context,
+  );
+
+  await app.renderDrawer(248, false);
+  const drawerHtml = element("#drawer-body").innerHTML;
+  assert.match(drawerHtml, /실제 본문 내용과/);
+  assert.match(drawerHtml, /<code class="md-code">&lt;!-- madang-author: moru --&gt;<\/code>/);
+  assert.match(drawerHtml, /<code class="language-html">&lt;!-- madang: \{&quot;status&quot;:&quot;open&quot;\} --&gt;<\/code>/);
+  assert.doesNotMatch(drawerHtml, /subreq-f54c6dee/);
+  assert.doesNotMatch(drawerHtml, /req-1/);
+  assert.doesNotMatch(drawerHtml, /"from":"moru"/);
+  assert.match(drawerHtml, /댓글 본문/);
+
+  assert.equal(app.stripMetaComments("<!-- madang-author: moru -->\n<!-- madang: {\"a\":1} -->"), "");
+  assert.equal(app.renderRichText("<!-- madang-author: moru -->\n<!-- moru-hq-request: abc -->"), "");
+});
+
+test("list view renders directly from state.yard.issues to match board view status and assignee", () => {
+  const source = readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) {
+      elements.set(selector, {
+        value: "", innerHTML: "", textContent: "", hidden: false, disabled: false,
+        dataset: {}, style: { setProperty() {} }, classList: { toggle() {} },
+        addEventListener() {}, setAttribute() {},
+      });
+    }
+    return elements.get(selector);
+  };
+  const fetchedUrls = [];
+  const context = {
+    document: { querySelector: element, querySelectorAll: () => [], addEventListener() {}, title: "", body: { dataset: {} } },
+    window: { addEventListener() {} },
+    location: { hash: "", search: "" },
+    setInterval() {},
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: url => { fetchedUrls.push(url); return new Promise(() => {}); },
+    fixture: {
+      agents: [{ id: "moru", name: "모루", role: "로컬 모루 앱" }],
+      profiles: { brandName: "모루 마당", brandAvatar: "mo", agents: {} },
+      stages: [
+        { status: "open", forge_name: "맡겨짐" },
+        { status: "in_progress", forge_name: "달굼" },
+        { status: "closed", forge_name: "거둠" },
+      ],
+      issues: [
+        {
+          id: 248, area: "board", title: "열림 티켓", project: "moru-control", kind: "task",
+          priority: "normal", status: "open", from: "moru", to: ["moru"], claimed_by: null,
+          updated_at: 1_800_000_200, created_at: 1_800_000_100, comments: [], labels: ["project:moru-control", "status:open"],
+        },
+        {
+          id: 247, area: "board", title: "진행 티켓", project: "moru-control", kind: "task",
+          priority: "normal", status: "in_progress", from: "moru", to: ["moru"], claimed_by: "moru",
+          updated_at: 1_800_000_300, created_at: 1_800_000_050, comments: [], labels: ["project:moru-control", "status:in_progress"],
+        },
+        {
+          id: 99, area: "editorial", title: "편집국 글", project: "writing", kind: "write",
+          priority: "normal", status: "open", from: "moru", to: ["moru"], claimed_by: null,
+          updated_at: 1_800_000_400, created_at: 1_800_000_010, comments: [], labels: ["project:writing", "status:open"],
+        },
+      ],
+      auth: { enabled: false },
+    },
+  };
+  const app = runInNewContext(
+    `${source}\nstate.yard = fixture; ({ state, renderBoard, loadList })`,
+    context,
+  );
+  fetchedUrls.length = 0;
+
+  app.renderBoard();
+  app.loadList();
+
+  assert.equal(fetchedUrls.length, 0);
+  const boardHtml = element("#yard").innerHTML;
+  const listHtml = element("#list-items").innerHTML;
+  assert.match(boardHtml, /#248/);
+  assert.match(boardHtml, /#247/);
+  assert.doesNotMatch(boardHtml, /#99/);
+  assert.match(listHtml, /#248[\s\S]*?st-open[\s\S]*?열림[\s\S]*?미지정/);
+  assert.match(listHtml, /#247[\s\S]*?st-in_progress[\s\S]*?진행 중[\s\S]*?모루/);
+  assert.doesNotMatch(listHtml, /#99/);
+  assert.equal(element("#list-total").textContent, "2건");
+
+  // Mutating state.yard.issues updates both board and list identically
+  context.fixture.issues[0].status = "in_progress";
+  context.fixture.issues[0].claimed_by = "moru";
+  app.loadList();
+  assert.match(element("#list-items").innerHTML, /#248[\s\S]*?st-in_progress[\s\S]*?진행 중[\s\S]*?모루/);
+});
