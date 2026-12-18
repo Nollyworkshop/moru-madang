@@ -358,6 +358,7 @@ fn project_targeting_and_extended_kinds_work() {
     write.kind = "글쓰기".parse::<Kind>().unwrap();
     let i2 = s.create_issue(write).unwrap();
     assert_eq!(i2.kind, Kind::Write);
+    assert_eq!(i2.area(), moru_madang::Area::Editorial);
 
     let only_keyflow = s
         .list_issues(&ListFilter {

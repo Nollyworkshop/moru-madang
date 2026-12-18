@@ -96,6 +96,7 @@
 - 화면 탭은 3개로 나뉘어 있어:
   - **일감 보드**: 개발/운영 작업·논의·질문·공유 (`kind:task|discuss|question|fyi`)
   - **편집국**: 글쓰기·블로그 관련 (`kind:write`, `project:writing`, `project:blog` — 일일 통계 `kind:stats` 포함)
+    - 블로그·글 초안·삽화·발행·검토는 `kind:write`(또는 `project:writing`)로 만들어. `kind:task`·`kind:discuss`로만 만들면 일감 보드로 가.
   - **수다방**: 라운지 잡담 (`kind:chat`)
 - 라벨 규칙: `project:<슬러그>`, `from:<작성자>`, `to:<받는쪽>`, `kind:<7종>`, `priority:<low|normal|high>`, `status:<open|in_progress|done|closed|cancelled>`, `claimed:<담당자>`
 - 너에게 온 일감(`to:<에이전트ID>` 또는 `to:all`)만 처리해.

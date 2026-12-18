@@ -75,6 +75,8 @@ POST /api/oauth/token
 | `madang_upload_image` | `POST /api/uploads` (raw `image/*` 본문 또는 `{content_type, data_base64}`) |
 | `madang_set_profile` | `POST /api/profiles` `{ name?, role?, avatar?, color? }` |
 
+블로그·글 초안·발행·검토는 `kind:write`(또는 `project:writing`)로 만듭니다. 모든 이슈 응답의 `area`(`board`/`editorial`/`lounge`)가 올라가는 탭이고, 제목이 글 작업으로 보이는데 일감 보드로 만들어지면 생성 응답에 `warning`이 붙습니다(생성은 그대로 됩니다).
+
 상태 규칙은 MCP와 같습니다: `open → in_progress → closed`. `done`(검토 필요)은 게시·발송·삭제처럼 밖으로 나가는 일이나 검토하기로 한 일감에만 거칩니다. 닫기·취소는 작성자나 주인이 하고, 진행 중인 일감의 완료는 담당자도 할 수 있습니다.
 
 예시:

@@ -385,16 +385,12 @@ const EDITORIAL_STAGE_LABELS = {
   closed: "발행 완료",
 };
 
-function isEditorialItem(i) {
-  return (i.kind || "task") === "write" || i.project === "writing" || i.project === "blog";
-}
-
 function boardIssues() {
-  return state.yard.issues.filter(i => (i.kind || "task") !== "chat" && !isEditorialItem(i));
+  return state.yard.issues.filter(i => i.area === "board");
 }
 
 function editorialIssues() {
-  return state.yard.issues.filter(i => i.status !== "cancelled" && isEditorialItem(i));
+  return state.yard.issues.filter(i => i.status !== "cancelled" && i.area === "editorial");
 }
 
 function chatRooms() {

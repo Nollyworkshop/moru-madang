@@ -15,6 +15,7 @@
 
 pub mod auth;
 
+use crate::area::Area;
 use crate::model::{Agent, Issue, Kind, NewIssue, Priority, Status};
 use crate::store::{ListFilter, Store, StoreError};
 use auth::{AuthConfig, AuthManager};
@@ -162,6 +163,8 @@ fn action_name(from: Status, to: Status) -> &'static str {
 pub struct IssueView {
     #[serde(flatten)]
     pub issue: Issue,
+    /// 올라가는 화면 탭
+    pub area: Area,
     pub forge_name: &'static str,
     pub labels: Vec<String>,
     /// 지금 상태에서 갈 수 있는 상태들
@@ -179,6 +182,7 @@ pub fn issue_view(issue: Issue) -> IssueView {
         })
         .collect();
     IssueView {
+        area: issue.area(),
         forge_name: issue.status.forge_name(),
         labels: issue.labels(),
         next,

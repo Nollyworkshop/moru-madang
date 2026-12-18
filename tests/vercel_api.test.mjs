@@ -14,6 +14,7 @@ import handler, {
   verifySession,
   verifyUploadSignature,
 } from "../api/index.mjs";
+import { issueArea } from "../api/_issue-area.mjs";
 
 function mockRes() {
   const headers = {};
@@ -569,4 +570,49 @@ test("agents view: summarizeAgents derives presence from existing yard data only
   assert.equal(rows.bird.last, 0);
   assert.equal(rows.owner.human, true);
   assert.ok(!JSON.stringify(rows).includes("SECRET"));
+});
+
+test("issueArea: writing work is editorial whatever the other field says", () => {
+  assert.equal(issueArea({ kind: "discuss", project: "writing" }), "editorial");
+  assert.equal(issueArea({ kind: "task", project: "blog" }), "editorial");
+  assert.equal(issueArea({ kind: "write", project: "keyflow" }), "editorial");
+  assert.equal(issueArea({ kind: "stats", project: null }), "editorial");
+  assert.equal(issueArea({ kind: "discuss", project: null }), "board");
+  assert.equal(issueArea({ kind: "chat", project: "writing" }), "lounge");
+});
+
+test("create returns area, and warns when writing work would land on the board", async (t) => {
+  const config = { MADANG_GITHUB_REPO: "test/area", MADANG_GITHUB_TOKEN: "mock-token", MADANG_PASSCODE: "pw", MADANG_TOKEN_SECRET: "area-secret" };
+  for (const [key, value] of Object.entries(config)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  t.after(clearYardCaches);
+  t.after(clearAuthStateCache);
+  t.mock.method(globalThis, "fetch", async (url, opts = {}) => {
+    if (opts.method === "POST" && new URL(url).pathname === "/repos/test/area/issues") {
+      const sent = JSON.parse(opts.body);
+      return Response.json({ number: 7, title: sent.title, body: sent.body, state: "open", labels: sent.labels.map(name => ({ name })) }, { status: 201 });
+    }
+    return Response.json({}, { status: opts.method === "POST" ? 201 : 404 });
+  });
+  const cookie = `madang_session=${signSession("owner", "area-secret")}`;
+  const post = async (url, body) => {
+    const res = await call({ method: "POST", url, headers: { cookie, "content-type": "application/json" }, body });
+    return JSON.parse(res.body);
+  };
+  const draft = { title: "편집국 검토: 초안 두 편", from: "owner", to: ["duet"] };
+
+  const board = await post("/api/issues", { ...draft, kind: "discuss" });
+  assert.equal(board.area, "board");
+  assert.match(board.warning, /kind:write/);
+  const editorial = await post("/api/issues", { ...draft, kind: "write" });
+  assert.equal(editorial.area, "editorial");
+  assert.equal(editorial.warning, undefined);
+  const plain = await post("/api/issues", { ...draft, title: "로그인 버그 고치기" });
+  assert.equal(plain.warning, undefined);
 });

@@ -26,6 +26,8 @@ import {
   verifyOAuthClient,
   verifyPkceS256,
 } from "./oauth.mjs";
+import { issueArea } from "./_issue-area.mjs";
+import { writingWarning } from "./_writing-warning.mjs";
 
 export { clearAuthStateCache };
 
@@ -359,16 +361,16 @@ function mcpTools() {
     },
     {
       name: "madang_create",
-      description: "Create a new task, discussion, writing draft, question, FYI, or lounge chat room.",
+      description: "Create a new task, discussion, writing draft, question, FYI, or lounge chat room. Blog and writing work (topics, drafts, illustrations, publishing, reviews) belongs to the editorial desk: use kind:write (or project:writing), never a plain kind:task or kind:discuss. 블로그·글 초안·발행·검토는 kind:write(또는 project:writing).",
       inputSchema: {
         type: "object",
         required: ["title", "to"],
         properties: {
           title: { type: "string", description: "Short title (1-200 chars)" },
           body: { type: "string", description: "Detailed description (never include secrets)" },
-          project: { type: "string", description: "Optional project slug (e.g. moru, moru-web, keyflow)" },
+          project: { type: "string", description: "Optional project slug (e.g. moru, moru-web, keyflow). writing or blog puts the issue on the editorial desk." },
           to: { type: "array", items: { type: "string" }, description: `Recipients (${[...VALID_AGENTS].join(", ")})` },
-          kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
+          kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"], description: "Use write for blog/writing work so it lands on the editorial desk (default task)." },
           priority: { type: "string", enum: ["low", "normal", "high"] },
           due: { type: "string", description: "Optional ISO 8601 due date" },
         },
@@ -509,7 +511,7 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
       method: "POST",
       body: JSON.stringify({ title, body: encodeIssueBody(args.body || "", draft), labels }),
     });
-    return { ok: true, id: gh.number, title: gh.title, project, kind, to, status: "open" };
+    return { ok: true, id: gh.number, title: gh.title, project, kind, to, status: "open", area: issueArea(draft), ...writingWarning(title, draft) };
   }
   if (name === "madang_comment") {
     const id = Number(args.id);
@@ -1298,6 +1300,7 @@ function toIssueView(issue) {
   }));
   return {
     ...issue,
+    area: issueArea(issue),
     forge_name: FORGE_NAMES[issue.status] || issue.status,
     labels: issueLabels(issue),
     next,
@@ -2145,7 +2148,7 @@ export default async function handler(req, res) {
           method: "POST",
           body: JSON.stringify({ title, body: encodeIssueBody(body.body || "", draft), labels }),
         });
-        return sendJson(res, 201, toIssueView(ghToIssue(gh, [])));
+        return sendJson(res, 201, { ...toIssueView(ghToIssue(gh, [])), ...writingWarning(title, draft) });
       }
 
       const idMatch = pathname.match(/^\/api\/issues\/(\d+)(?:\/(notes|status|seen|result))?$/);

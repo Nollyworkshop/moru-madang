@@ -23,7 +23,9 @@ pub mod roster;
 pub mod seed;
 pub mod store;
 pub mod web;
+mod area;
 
+pub use area::Area;
 pub use github_store::{resolve_github_token, validate_repo, GitHubIssueStore};
 pub use model::{
     agent_for_github_login, parse_due, register_roster, validate_project, Agent, Comment, Issue,
