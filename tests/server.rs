@@ -32,7 +32,7 @@ async fn call(app: &axum::Router, method: &str, uri: &str, body: Option<Value>) 
 #[tokio::test]
 async fn page_and_assets_are_served() {
     let dir = temp_dir("page");
-    let app = web::router(web::shared(LocalStore::new(&dir)));
+    let app = web::router_with_options(web::shared(LocalStore::new(&dir)), Default::default(), web::auth::AuthConfig { local_dev: true, ..Default::default() });
     let (s, _, html) = call(&app, "GET", "/", None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(html.contains("모루 마당"));
@@ -58,6 +58,7 @@ async fn passcode_auth_blocks_unauthenticated_and_allows_logged_in_session() {
         web::shared(LocalStore::new(&dir)),
         SourceInfo::default(),
         AuthConfig {
+            local_dev: false,
             passcode: Some("test-pass-1234".into()),
             github_oauth: None,
             agent_tokens: vec![(moru_madang::Agent::Muse, "muse-secret-tok".into())],
@@ -147,7 +148,7 @@ async fn passcode_auth_blocks_unauthenticated_and_allows_logged_in_session() {
 #[tokio::test]
 async fn leave_note_and_move_through_the_yard() {
     let dir = temp_dir("flow");
-    let app = web::router(web::shared(LocalStore::new(&dir)));
+    let app = web::router_with_options(web::shared(LocalStore::new(&dir)), Default::default(), web::auth::AuthConfig { local_dev: true, ..Default::default() });
 
     let (s, yard, _) = call(&app, "GET", "/api/yard", None).await;
     assert_eq!(s, StatusCode::OK);
@@ -207,7 +208,7 @@ async fn leave_note_and_move_through_the_yard() {
 #[tokio::test]
 async fn bad_requests_get_korean_errors() {
     let dir = temp_dir("bad");
-    let app = web::router(web::shared(LocalStore::new(&dir)));
+    let app = web::router_with_options(web::shared(LocalStore::new(&dir)), Default::default(), web::auth::AuthConfig { local_dev: true, ..Default::default() });
     let (s, err, _) = call(&app, "POST", "/api/issues", Some(json!({"title": "x", "from": "nobody"}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert!(err["error"].as_str().unwrap().contains("알 수 없는 참여자"));
@@ -240,4 +241,10 @@ fn seed_fills_an_empty_yard_once_with_labeled_samples() {
     }
     assert_eq!(seed::seed_if_empty(&mut store).unwrap(), 0);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn no_anonymous_owner_by_default() {
+    let app = web::router(web::shared(LocalStore::new(temp_dir("anonymous"))));
+    assert_eq!(call(&app, "GET", "/api/yard", None).await.0, StatusCode::UNAUTHORIZED);
 }

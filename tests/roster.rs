@@ -8,10 +8,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 
 const AUTH_JSON: &str = r#"{
-  "agents": { "pickle": { "ver": 1, "pairing_hash": "not-copied" } },
+  "agents": { "gherkin": { "ver": 1, "pairing_hash": "not-copied" } },
   "roster": {
     "zeta": { "name": "제타", "role": "나중에 추가", "added_at": 200 },
-    "pickle": { "name": "피클", "role": "HTTP API 에이전트", "added_at": 100 },
+    "gherkin": { "name": "피클", "role": "HTTP API 에이전트", "added_at": 100 },
     "gone": { "name": "빠짐", "added_at": 50, "removed": true },
     "Bad ID!": { "name": "무시" },
     "muse": { "name": "뮤즈2", "role": "덮어쓴 역할", "added_at": 10 }
@@ -62,12 +62,12 @@ fn roster_comes_from_server_then_cache_then_builtins() {
     let known = Agent::known();
     assert_eq!(known.first(), Some(&Agent::Mochi));
     assert_eq!(known.last(), Some(&Agent::Owner));
-    assert!(Agent::parse_known("pickle").is_err());
+    assert!(Agent::parse_known("gherkin").is_err());
 
     // 파싱: 추가한 때 순서, 형식이 틀린 ID 무시, 인증 정보는 담지 않음
     let entries = parse_roster_json(AUTH_JSON).unwrap();
     let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-    assert_eq!(ids, vec!["muse", "gone", "pickle", "zeta"]);
+    assert_eq!(ids, vec!["muse", "gone", "gherkin", "zeta"]);
 
     // 서버에서 읽기
     let base = mock_github();
@@ -80,9 +80,9 @@ fn roster_comes_from_server_then_cache_then_builtins() {
         RosterSource::Server
     );
 
-    let pickle = Agent::parse_known("pickle").expect("서버 명단의 pickle");
+    let gherkin = Agent::parse_known("gherkin").expect("서버 명단의 gherkin");
     assert_eq!(
-        pickle.display(),
+        gherkin.display(),
         ("피클".to_string(), "HTTP API 에이전트".to_string())
     );
     assert_eq!(Agent::Muse.display().0, "뮤즈2");
@@ -90,30 +90,30 @@ fn roster_comes_from_server_then_cache_then_builtins() {
     let known: Vec<String> = Agent::known().iter().map(|a| a.to_string()).collect();
     assert_eq!(
         known,
-        vec!["mochi", "muse", "duet", "bird", "moru", "geuli", "pickle", "zeta", "owner"]
+        vec!["mochi", "muse", "duet", "bird", "moru", "geuli", "design", "pickle", "neon", "gherkin", "zeta", "owner"]
     );
 
     // 캐시에는 명단만 있고 인증 정보는 없다
     let cached = std::fs::read_to_string(&cache).unwrap();
     assert!(
-        cached.contains("pickle") && !cached.contains("pairing_hash"),
+        cached.contains("gherkin") && !cached.contains("pairing_hash"),
         "{cached}"
     );
 
     // 오프라인: 서버를 못 읽으면 마지막 캐시를 쓴다
     register_roster(&[]);
-    assert!(Agent::parse_known("pickle").is_err());
+    assert!(Agent::parse_known("gherkin").is_err());
     let dead = GitHubIssueStore::with_api_base("o/r", "test-token", "http://127.0.0.1:9").unwrap();
     let source = roster::load_from_github(&dead, Some(&cache));
     assert!(matches!(source, RosterSource::Cache(_)), "{source:?}");
     assert!(source.warning().is_some());
-    assert!(Agent::parse_known("pickle").is_ok());
+    assert!(Agent::parse_known("gherkin").is_ok());
 
     // 캐시도 없으면 기본 명단만
     let _ = std::fs::remove_file(&cache);
     let source = roster::load_from_github(&dead, Some(&cache));
     assert!(matches!(source, RosterSource::Builtin(_)), "{source:?}");
-    assert!(Agent::parse_known("pickle").is_err());
+    assert!(Agent::parse_known("gherkin").is_err());
     assert!(Agent::parse_known("duet").is_ok());
 
     // 서버 데이터에 명단에 없는 참여자가 있어도 읽기는 된다 (owner로 바뀌지 않음)
@@ -123,11 +123,11 @@ fn roster_comes_from_server_then_cache_then_builtins() {
 
     // 같은 ID는 같은 값으로 모인다
     register_roster(&[RosterEntry {
-        id: "pickle".into(),
+        id: "gherkin".into(),
         name: "피클".into(),
         role: String::new(),
         added_at: 1,
         removed: false,
     }]);
-    assert_eq!("PICKLE".parse::<Agent>().unwrap(), pickle);
+    assert_eq!("GHERKIN".parse::<Agent>().unwrap(), gherkin);
 }

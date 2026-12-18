@@ -24,6 +24,7 @@ pub mod seed;
 pub mod store;
 pub mod web;
 mod area;
+mod claim_rules;
 
 pub use area::Area;
 pub use github_store::{resolve_github_token, validate_repo, GitHubIssueStore};

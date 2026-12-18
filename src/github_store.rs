@@ -13,7 +13,7 @@ use crate::model::{
     validate_title, parse_roster_json, Agent, Comment, Issue, Kind, NewIssue, Priority,
     RosterEntry, Status,
 };
-use crate::store::{require_closer, ListFilter, Result, Store, StoreError};
+use crate::store::{ListFilter, Result, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::process::Command;
@@ -232,13 +232,18 @@ impl GitHubIssueStore {
     }
 
     fn fetch_comments(&self, id: u64) -> Result<Vec<Comment>> {
-        let resp = self
-            .request("GET", &format!("/issues/{id}/comments?per_page=100"))
+        let mut raw=Vec::new();
+        for page in 1.. {
+        let resp=self.request("GET",&format!("/issues/{id}/comments?per_page=100&page={page}"))
             .call()
             .map_err(|e| self.map_ureq_err(e, Some(id)))?;
-        let raw: Vec<GhComment> = resp
+        let batch: Vec<GhComment> = resp
             .into_json()
             .map_err(|e| StoreError::Remote(format!("댓글 JSON 파싱 오류: {e}")))?;
+        let last=batch.len()<100;
+        raw.extend(batch);
+        if last {break;}
+        }
         Ok(raw
             .into_iter()
             .enumerate()
@@ -316,6 +321,7 @@ impl Store for GitHubIssueStore {
             claimed_by: None,
             status: Status::Open,
             result: None,
+                metadata: Default::default(),
             seen_by: Vec::new(),
             comments: Vec::new(),
             created_at: 0,
@@ -341,13 +347,18 @@ impl Store for GitHubIssueStore {
     }
 
     fn list_issues(&self, filter: &ListFilter) -> Result<Vec<Issue>> {
-        let resp = self
-            .request("GET", "/issues?state=all&per_page=100&sort=updated&direction=desc")
+        let mut raw=Vec::new();
+        for page in 1.. {
+        let resp=self.request("GET",&format!("/issues?state=all&per_page=100&sort=updated&direction=desc&page={page}"))
             .call()
             .map_err(|e| self.map_ureq_err(e, None))?;
-        let raw: Vec<GhIssue> = resp
+        let batch: Vec<GhIssue> = resp
             .into_json()
             .map_err(|e| StoreError::Remote(format!("이슈 목록 파싱 오류: {e}")))?;
+        let last=batch.len()<100;
+        raw.extend(batch);
+        if last {break;}
+        }
         let project_filter = filter.project.as_deref().map(|p| p.trim().to_ascii_lowercase());
         let mut out = Vec::new();
         for gh in raw {
@@ -391,27 +402,15 @@ impl Store for GitHubIssueStore {
 
     fn set_status(&mut self, id: u64, status: Status, actor: Option<Agent>) -> Result<Issue> {
         let mut issue = self.get_issue(id)?;
-        if !issue.status.can_transition_to(status) {
-            return Err(StoreError::InvalidTransition {
-                from: issue.status,
-                to: status,
-            });
-        }
-        if matches!(status, Status::Closed | Status::Cancelled) {
-            require_closer(&issue, actor, status)?;
-        }
-        if status == Status::InProgress {
-            if let Some(a) = actor {
-                issue.claimed_by = Some(a);
-            }
-        }
-        issue.status = status;
+        crate::claim_rules::apply_status(&mut issue, status, actor)?;
         self.patch_issue(&issue)
     }
 
     fn set_result(&mut self, id: u64, result: &str) -> Result<Issue> {
         let result = validate_body(result, true).map_err(StoreError::Invalid)?;
         let mut issue = self.get_issue(id)?;
+        issue.metadata.remove("structured_result");
+        issue.metadata.remove("verified_by");
         issue.result = if result.is_empty() { None } else { Some(result) };
         self.patch_issue(&issue)
     }
@@ -446,7 +445,10 @@ struct IssueMeta {
     #[serde(default)]
     status: Option<Status>,
     #[serde(default)]
-    result: Option<String>,
+    result: Option<serde_json::Value>,
+    // Preserve docs_sync, last_comment_author, receipts and future server fields.
+    #[serde(flatten)]
+    metadata: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     seen_by: Vec<Agent>,
 }
@@ -462,7 +464,8 @@ impl IssueMeta {
             to: i.to.clone(),
             claimed_by: i.claimed_by,
             status: Some(i.status),
-            result: i.result.clone(),
+            result: i.metadata.get("structured_result").cloned().or_else(|| i.result.clone().map(Into::into)),
+            metadata: i.metadata.iter().filter(|(k,_)| k.as_str()!="structured_result").map(|(k,v)|(k.clone(),v.clone())).collect(),
             seen_by: i.seen_by.clone(),
         }
     }
@@ -654,7 +657,12 @@ fn gh_to_issue(gh: GhIssue, comments: Vec<Comment>) -> Issue {
         to,
         claimed_by,
         status,
-        result: meta.result,
+        result: meta.result.as_ref().and_then(|v|v.as_str().or_else(||v["summary"].as_str())).map(String::from),
+        metadata: {
+            let mut fields=meta.metadata;
+            if let Some(r)=meta.result.filter(|v|v.is_object()) { fields.insert("structured_result".into(),r); }
+            fields
+        },
         seen_by: meta.seen_by,
         comments,
         created_at: parse_due(&gh.created_at).unwrap_or(0),
@@ -717,6 +725,7 @@ mod tests {
             claimed_by: Some(Agent::Moru),
             status: Some(Status::InProgress),
             result: Some("초안 완료".into()),
+            metadata: Default::default(),
             seen_by: vec![Agent::Muse],
         };
         let encoded = encode_issue_body("본문 첫 줄\n둘째 줄", &meta);
@@ -726,8 +735,31 @@ mod tests {
         assert_eq!(decoded.project.as_deref(), Some("moru-web"));
         assert_eq!(decoded.kind, Some(Kind::Write));
         assert_eq!(decoded.priority, Some(Priority::High));
-        assert_eq!(decoded.result.as_deref(), Some("초안 완료"));
+        assert_eq!(decoded.result.as_ref().and_then(|v|v.as_str()), Some("초안 완료"));
         assert_eq!(decoded.seen_by, vec![Agent::Muse]);
+    }
+
+    #[test]
+    fn hq_metadata_survives_a_rust_write() {
+        let result: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/hq-contract/ticket-result.verified.json"
+        )).unwrap();
+        let fields = serde_json::json!({
+            "result": result, "docs_sync":"document", "last_comment_author":"bird",
+            "verified_by":"design", "request_id":"req", "receipt":{"key":"k"},
+            "docs_commands":{"one":"ok"}, "revision":"abc"
+        });
+        let body = format!("<!-- madang: {} -->",fields);
+        let gh = serde_json::from_value(serde_json::json!({
+            "number":1,"title":"test","body":body,"state":"open",
+            "created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"
+        })).unwrap();
+        let issue = gh_to_issue(gh,vec![]);
+        assert_eq!(issue.result.as_deref(),Some("contract linked"));
+        let saved = serde_json::to_value(IssueMeta::from_issue(&issue)).unwrap();
+        for (k,v) in fields.as_object().unwrap() {
+            assert_eq!(&saved[k],v);
+        }
     }
 
     #[test]

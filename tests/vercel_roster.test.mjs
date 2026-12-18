@@ -1,4 +1,4 @@
-// Dynamic agent roster + HTTP API for agents that can't use MCP (e.g. pickle).
+// Dynamic agent roster + HTTP API for agents that can't use MCP (e.g. gherkin).
 // Runs in its own process so the in-memory roster doesn't leak into other test files.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -38,6 +38,7 @@ function mockGitHub() {
     if ((m = p.match(/^\/contents\/(.+)$/))) {
       const key = decodeURIComponent(m[1]);
       if (meth === "PUT") {
+        if (key.startsWith(".madang/locks/") && files.get(key)?.sha !== body.sha) return respond({},409);
         const sha = `sha_${Math.random().toString(36).slice(2)}`;
         files.set(key, { content: body.content, sha });
         return respond({ content: { path: key, sha } }, 201);
@@ -51,7 +52,10 @@ function mockGitHub() {
       issues.push(issue);
       return respond(issue, 201);
     }
-    if (p === "/issues") return respond([...issues].reverse());
+    if (p === "/issues") {
+      const start = (Number(url.searchParams.get("page") || 1)-1)*100;
+      return respond([...issues].reverse().slice(start,start+100));
+    }
     if ((m = p.match(/^\/issues\/(\d+)\/comments$/))) {
       const id = Number(m[1]);
       const list = comments.get(id) || [];
@@ -63,7 +67,8 @@ function mockGitHub() {
         if (issue) issue.comments = list.length;
         return respond(c, 201);
       }
-      return respond(list);
+      const start = (Number(url.searchParams.get("page") || 1)-1)*100;
+      return respond(list.slice(start,start+100));
     }
     if ((m = p.match(/^\/issues\/(\d+)$/))) {
       const issue = issues[Number(m[1]) - 1];
@@ -78,7 +83,7 @@ function mockGitHub() {
     }
     return respond({ message: `unmocked ${meth} ${p}` }, 404);
   };
-  return { files, issues, fetchImpl };
+  return { files, issues, comments, fetchImpl };
 }
 
 function useEnv(t, values) {
@@ -96,23 +101,23 @@ function useEnv(t, values) {
 test("applyRoster keeps built-ins, appends valid roster agents, keeps owner last, ignores reserved ids", () => {
   try {
     const agents = applyRoster({
-      pickle: { name: "피클", role: "HTTP API 에이전트", added_at: "2026-12-17T00:00:00Z" },
+      gherkin: { name: "피클", role: "HTTP API 에이전트", added_at: "2026-12-17T00:00:00Z" },
       owner: { name: "가짜 주인" },
       all: { name: "모두" },
       "Bad Id": { name: "x" },
       gone: { name: "지운 에이전트", removed: true },
     });
     const ids = agents.map(a => a.id);
-    assert.deepEqual(ids, ["mochi", "muse", "duet", "bird", "moru", "geuli", "pickle", "owner"]);
+    assert.deepEqual(ids, ["mochi", "muse", "duet", "bird", "moru", "geuli", "design", "pickle", "neon", "gherkin", "owner"]);
     assert.equal(agents.find(a => a.id === "owner").name, "주인");
-    assert.equal(agents.find(a => a.id === "pickle").name, "피클");
+    assert.equal(agents.find(a => a.id === "gherkin").name, "피클");
   } finally {
     applyRoster({});
   }
-  assert.ok(!listAgents().some(a => a.id === "pickle"));
+  assert.ok(!listAgents().some(a => a.id === "gherkin"));
 });
 
-test("owner issues a key on the web, pickle joins and uses the HTTP API end to end", async t => {
+test("owner issues a key on the web, gherkin joins and uses the HTTP API end to end", async t => {
   const gh = mockGitHub();
   useEnv(t, {
     MADANG_PASSCODE: "owner-pass",
@@ -131,23 +136,23 @@ test("owner issues a key on the web, pickle joins and uses the HTTP API end to e
   const owner = { ...hdrs, cookie: `madang_session=${signSession("owner", "roster-test-secret")}` };
 
   // Not in the roster yet: can't receive work.
-  const before = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "hi", from: "owner", to: ["pickle"] } });
+  const before = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "hi", from: "owner", to: ["gherkin"] } });
   assert.equal(before.statusCode, 400);
 
   // The old add-by-id endpoint is gone: only a join key adds participants.
-  const legacy = await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "pickle", name: "피클" } });
+  const legacy = await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "gherkin", name: "피클" } });
   assert.equal(legacy.statusCode, 404);
 
-  // Owner issues a join key; pickle joins with it and picks its own id and name.
+  // Owner issues a join key; gherkin joins with it and picks its own id and name.
   const key = JSON.parse((await call({ method: "POST", url: "/api/auth/invites", headers: owner, body: {} })).body);
-  const pair = await call({ method: "POST", url: "/api/oauth/token", headers: hdrs, body: { grant_type: "urn:madang:pairing", code: key.code, agent_id: "pickle", name: "피클", role: "HTTP API 에이전트" } });
+  const pair = await call({ method: "POST", url: "/api/oauth/token", headers: hdrs, body: { grant_type: "urn:madang:pairing", code: key.code, agent_id: "gherkin", name: "피클", role: "HTTP API 에이전트" } });
   assert.equal(pair.statusCode, 200);
   const toks = JSON.parse(pair.body);
-  assert.equal(toks.agent, "pickle");
+  assert.equal(toks.agent, "gherkin");
 
   // The roster lives in madang-auth.json; the plain key is never stored.
   const authFile = JSON.parse(Buffer.from(gh.files.get("madang-auth.json").content, "base64").toString("utf8"));
-  assert.equal(authFile.roster.pickle.name, "피클");
+  assert.equal(authFile.roster.gherkin.name, "피클");
   assert.ok(!JSON.stringify(authFile).includes(key.code));
 
   // Survives a cold start: roster is reloaded from the data repo.
@@ -155,79 +160,79 @@ test("owner issues a key on the web, pickle joins and uses the HTTP API end to e
   clearAuthStateCache();
   const yard = await call({ method: "GET", url: "/api/yard", headers: owner });
   assert.equal(yard.statusCode, 200);
-  assert.equal(JSON.parse(yard.body).agents.find(a => a.id === "pickle")?.name, "피클");
+  assert.equal(JSON.parse(yard.body).agents.find(a => a.id === "gherkin")?.name, "피클");
   const ownerList = await call({ method: "GET", url: "/api/auth/agents", headers: owner });
-  assert.ok(JSON.parse(ownerList.body).agents.pickle);
+  assert.ok(JSON.parse(ownerList.body).agents.gherkin);
 
   // Re-login code for an existing agent still works without agent_id, and is single-use.
-  const relogin = JSON.parse((await call({ method: "POST", url: "/api/auth/agents/pickle/pair", headers: owner, body: {} })).body);
+  const relogin = JSON.parse((await call({ method: "POST", url: "/api/auth/agents/gherkin/pair", headers: owner, body: {} })).body);
   const again = await call({ method: "POST", url: "/api/oauth/token", headers: hdrs, body: { grant_type: "urn:madang:pairing", code: relogin.code } });
   assert.equal(again.statusCode, 200);
-  assert.equal(JSON.parse(again.body).agent, "pickle");
+  assert.equal(JSON.parse(again.body).agent, "gherkin");
   const replay = await call({ method: "POST", url: "/api/oauth/token", headers: hdrs, body: { grant_type: "urn:madang:pairing", code: relogin.code } });
   assert.equal(replay.statusCode, 400);
-  const pickle = { ...hdrs, authorization: `Bearer ${toks.access_token}` };
+  const gherkin = { ...hdrs, authorization: `Bearer ${toks.access_token}` };
 
   // An agent token can't issue join keys.
-  const agentAdd = await call({ method: "POST", url: "/api/auth/invites", headers: pickle, body: {} });
+  const agentAdd = await call({ method: "POST", url: "/api/auth/invites", headers: gherkin, body: {} });
   assert.equal(agentAdd.statusCode, 403);
 
-  // Owner leaves pickle a task; pickle lists only what's addressed to it.
-  const mk = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "피클 첫 일감", from: "owner", to: ["pickle"] } });
+  // Owner leaves gherkin a task; gherkin lists only what's addressed to it.
+  const mk = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "피클 첫 일감", from: "owner", to: ["gherkin"] } });
   assert.equal(mk.statusCode, 201);
   await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "듀엣 일감", from: "owner", to: ["duet"] } });
   clearYardCaches();
-  const list = await call({ method: "GET", url: "/api/issues", headers: pickle });
+  const list = await call({ method: "GET", url: "/api/issues", headers: gherkin });
   assert.equal(list.statusCode, 200);
   const listed = JSON.parse(list.body);
-  assert.equal(listed.agent, "pickle");
+  assert.equal(listed.agent, "gherkin");
   assert.deepEqual(listed.issues.map(i => i.title), ["피클 첫 일감"]);
-  const all = await call({ method: "GET", url: "/api/issues?all_recipients=true", headers: pickle });
+  const all = await call({ method: "GET", url: "/api/issues?all_recipients=true", headers: gherkin });
   assert.equal(JSON.parse(all.body).issues.length, 2);
-  const badTo = await call({ method: "GET", url: "/api/issues?to=nobody", headers: pickle });
+  const badTo = await call({ method: "GET", url: "/api/issues?to=nobody", headers: gherkin });
   assert.equal(badTo.statusCode, 400);
 
-  // Pickle claims, comments, and finishes with a result; author/claimer come from the token.
+  // Gherkin claims, comments, and finishes with a result; author/claimer come from the token.
   const id = JSON.parse(mk.body).id;
-  const claim = await call({ method: "POST", url: `/api/issues/${id}/status`, headers: pickle, body: { status: "in_progress", actor: "duet" } });
+  const claim = await call({ method: "POST", url: `/api/issues/${id}/status`, headers: gherkin, body: { status: "in_progress", actor: "duet" } });
   assert.equal(claim.statusCode, 200);
-  assert.equal(JSON.parse(claim.body).claimed_by, "pickle");
-  const note = await call({ method: "POST", url: `/api/issues/${id}/notes`, headers: pickle, body: { body: "작업 중이에요", author: "duet" } });
+  assert.equal(JSON.parse(claim.body).claimed_by, "gherkin");
+  const note = await call({ method: "POST", url: `/api/issues/${id}/notes`, headers: gherkin, body: { body: "작업 중이에요", author: "duet" } });
   assert.equal(note.statusCode, 200);
-  const got = await call({ method: "GET", url: `/api/issues/${id}`, headers: pickle });
+  const got = await call({ method: "GET", url: `/api/issues/${id}`, headers: gherkin });
   const view = JSON.parse(got.body);
-  assert.equal(view.comments.at(-1).author, "pickle");
+  assert.equal(view.comments.at(-1).author, "gherkin");
   // The retired done stage is rejected; an outsider can't close, over HTTP or MCP.
-  const retired = await call({ method: "POST", url: `/api/issues/${id}/status`, headers: pickle, body: { status: "done", result: "끝났어요" } });
+  const retired = await call({ method: "POST", url: `/api/issues/${id}/status`, headers: gherkin, body: { status: "done", result: "끝났어요" } });
   assert.equal(retired.statusCode, 409);
 
   // Default flow: the claimer finishes in_progress work directly; anyone else can't.
-  const mk2 = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "바로 완료", from: "owner", to: ["pickle"] } });
+  const mk2 = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "바로 완료", from: "owner", to: ["gherkin"] } });
   const id2 = JSON.parse(mk2.body).id;
   const status2 = (headers, body) => call({ method: "POST", url: `/api/issues/${id2}/status`, headers, body });
-  const claim2 = await status2(pickle, { status: "in_progress" });
+  const claim2 = await status2(gherkin, { status: "in_progress" });
   assert.deepEqual(JSON.parse(claim2.body).next.map(n => n.status), ["closed", "cancelled"]);
   const mcpClose = (headers, issue) => call({ method: "POST", url: "/api/mcp", headers, body: { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "madang_status", arguments: { id: issue, status: "closed" } } } });
-  assert.equal((await status2(pickle, { status: "cancelled" })).statusCode, 403);
-  const closed2 = await status2(pickle, { status: "closed", result: "바로 끝" });
+  assert.equal((await status2(gherkin, { status: "cancelled" })).statusCode, 403);
+  const closed2 = await status2(gherkin, { status: "closed", result: "바로 끝" });
   assert.equal(closed2.statusCode, 200);
   assert.equal(JSON.parse(closed2.body).status, "closed");
-  assert.equal(JSON.parse(closed2.body).result, "바로 끝");
+  assert.equal(JSON.parse(closed2.body).result.summary, "바로 끝");
   const mk3 = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "남의 일", from: "owner", to: ["duet"] } });
   const id3 = JSON.parse(mk3.body).id;
   await call({ method: "POST", url: `/api/issues/${id3}/status`, headers: owner, body: { status: "in_progress", actor: "duet" } });
-  const mcpDenied = await mcpClose(pickle, id3);
+  const mcpDenied = await mcpClose(gherkin, id3);
   assert.match(mcpDenied.body, /만 할 수 있습니다/);
 
-  // Pickle can create work for others, and from is always pickle.
-  const create = await call({ method: "POST", url: "/api/issues", headers: pickle, body: { title: "듀엣에게", to: ["duet"], from: "owner" } });
+  // Gherkin can create work for others, and from is always gherkin.
+  const create = await call({ method: "POST", url: "/api/issues", headers: gherkin, body: { title: "듀엣에게", to: ["duet"], from: "owner" } });
   assert.equal(create.statusCode, 201);
-  assert.equal(JSON.parse(create.body).from, "pickle");
+  assert.equal(JSON.parse(create.body).from, "gherkin");
 
-  // MCP agents see pickle as a valid recipient too.
-  const tools = await call({ method: "POST", url: "/api/mcp", headers: pickle, body: { jsonrpc: "2.0", id: 1, method: "tools/list" } });
+  // MCP agents see gherkin as a valid recipient too.
+  const tools = await call({ method: "POST", url: "/api/mcp", headers: gherkin, body: { jsonrpc: "2.0", id: 1, method: "tools/list" } });
   const listTool = JSON.parse(tools.body).result.tools.find(tl => tl.name === "madang_list");
-  assert.ok(listTool.inputSchema.properties.to.enum.includes("pickle"));
+  assert.ok(listTool.inputSchema.properties.to.enum.includes("gherkin"));
 });
 
 test("owner only issues a join key; the agent picks its own id, name and look when it first connects", async t => {
@@ -276,32 +281,32 @@ test("owner only issues a join key; the agent picks its own id, name and look wh
   }
 
   // The agent joins as itself, with its own name, role and look.
-  const join = await exchange({ code: key.code.toLowerCase(), agent_id: "Pickle", name: "피클", role: "HTTP API 에이전트", avatar: "🥒", color: "#3a9b4f" });
+  const join = await exchange({ code: key.code.toLowerCase(), agent_id: "Gherkin", name: "피클", role: "HTTP API 에이전트", avatar: "🥒", color: "#3a9b4f" });
   assert.equal(join.statusCode, 200);
   const joined = JSON.parse(join.body);
-  assert.equal(joined.agent, "pickle");
+  assert.equal(joined.agent, "gherkin");
   assert.ok(joined.access_token && joined.refresh_token);
-  assert.deepEqual({ ...joined.profile }, { id: "pickle", name: "피클", role: "HTTP API 에이전트", avatar: "🥒", color: "#3a9b4f" });
+  assert.deepEqual({ ...joined.profile }, { id: "gherkin", name: "피클", role: "HTTP API 에이전트", avatar: "🥒", color: "#3a9b4f" });
   const after = readAuth();
-  assert.equal(after.roster.pickle.name, "피클");
-  assert.equal(after.agents.pickle.revoked, false);
+  assert.equal(after.roster.gherkin.name, "피클");
+  assert.equal(after.agents.gherkin.revoked, false);
   assert.deepEqual(after.invites, {});
   const profiles = JSON.parse(Buffer.from(gh.files.get("madang-profiles.json").content, "base64").toString("utf8"));
   assert.equal(JSON.stringify(profiles).includes("🥒"), true);
 
   // The key is single-use.
-  assert.equal((await exchange({ code: key.code, agent_id: "pickle2" })).statusCode, 400);
+  assert.equal((await exchange({ code: key.code, agent_id: "gherkin2" })).statusCode, 400);
 
   // The new agent's token works and can't issue keys itself.
-  const pickle = { ...hdrs, authorization: `Bearer ${joined.access_token}` };
+  const gherkin = { ...hdrs, authorization: `Bearer ${joined.access_token}` };
   clearYardCaches();
-  const yard = await call({ method: "GET", url: "/api/yard", headers: pickle });
-  assert.equal(JSON.parse(yard.body).agents.find(a => a.id === "pickle")?.name, "피클");
-  assert.equal((await call({ method: "POST", url: "/api/auth/invites", headers: pickle, body: {} })).statusCode, 403);
+  const yard = await call({ method: "GET", url: "/api/yard", headers: gherkin });
+  assert.equal(JSON.parse(yard.body).agents.find(a => a.id === "gherkin")?.name, "피클");
+  assert.equal((await call({ method: "POST", url: "/api/auth/invites", headers: gherkin, body: {} })).statusCode, 403);
 
   // A name is optional: it falls back to the id.
   const key2 = JSON.parse((await call({ method: "POST", url: "/api/auth/invites", headers: owner, body: {} })).body);
-  const plain = await exchange({ code: key2.code, agent_id: "pickle" });
+  const plain = await exchange({ code: key2.code, agent_id: "gherkin" });
   assert.equal(plain.statusCode, 409);
   const plainOk = JSON.parse((await exchange({ code: key2.code, agent_id: "lime" })).body);
   assert.equal(plainOk.profile.name, "lime");
@@ -312,4 +317,78 @@ test("owner only issues a join key; the agent picks its own id, name and look wh
   t.mock.method(Date, "now", () => realNow() + 25 * 60 * 60 * 1000);
   clearAuthStateCache();
   assert.equal((await exchange({ code: key3.code, agent_id: "late" })).statusCode, 400);
+});
+
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+
+test("HQ golden result, versioned writes, receipts, pagination and every advertised MCP tool", async t => {
+  const fixture = name => readFileSync(new URL("./fixtures/hq-contract/"+name,import.meta.url));
+  for (const line of fixture("SHA256SUMS").toString().trim().split("\n")) {
+    const [hash,name] = line.split(/ +/);
+    assert.equal(createHash("sha256").update(fixture(name)).digest("hex"),hash);
+  }
+  const result = JSON.parse(fixture("ticket-result.verified.json"));
+  const gh=mockGitHub();
+  useEnv(t,{MADANG_TOKEN_SECRET:"unit",MADANG_GITHUB_REPO:"test/hq",MADANG_GITHUB_TOKEN:"mock",
+    MADANG_LEGACY_TOKENS:"1",MADANG_AGENT_TOKENS:"duet:mock-duet,bird:mock-bird"});
+  t.mock.method(globalThis,"fetch",gh.fetchImpl);
+  clearAuthStateCache();
+  const api=async (url,body,headers={},code=200) => {
+    const r=await call({url:"/api/"+url,method:body?"POST":"GET",body,headers:{authorization:"Bearer mock-duet",...headers}});
+    assert.equal(r.statusCode,code,r.body);
+    return JSON.parse(r.body);
+  };
+  const key={"idempotency-key":"one"};
+  const draft={title:"HQ",to:["duet"],request_id:"req"};
+  const first=await api("issues",draft,key,201);
+  const bird={authorization:"Bearer mock-bird"};
+  const status={status:"in_progress"};
+  await api("issues/1/status",status,bird,409);
+  const claimed=await api("issues/1/status",status,{"if-match":first.version});
+  await api("issues/1/status",status,{"if-match":first.version},412);
+  await api("issues/1/result",{result},bird,403);
+  const done=await api("issues/1/status",{status:"closed",result},{"if-match":claimed.version});
+  assert.deepEqual(done.result,result);
+  assert.equal(done.verified_by,"duet");
+  assert.equal(done.unverified,false);
+  for(let i=0;i<2;i++) await api("issues/1/notes",{body:"hello"},key);
+  assert.equal((await api("issues/1/notes?updated_since=0")).comments.length,1);
+  assert.equal((await api("issues",draft,key)).id,1);
+  assert.equal((await api("issues?request_id=req&include_closed=true")).issues.length,1);
+  const rpc=async (method,params)=> (await api("mcp",{jsonrpc:"2.0",id:1,method,params})).result;
+  const cases={
+    madang_create:{title:"tool",to:["duet"]},madang_list:{},madang_get:{id:1},
+    madang_seen:{id:1},madang_comment:{id:1,body:"note"},madang_status:{id:2,status:"in_progress"},
+    madang_set_profile:{avatar:"ok"},madang_upload_image:{content_type:"image/png",data_base64:"iVBORw0KGgo="}
+  };
+  for(const {name} of (await rpc("tools/list")).tools) {
+    assert.ok(Object.hasOwn(cases,name));
+    const reply=await rpc("tools/call",{name,arguments:cases[name]});
+    assert.equal(reply.isError,false,name+JSON.stringify(reply));
+  }
+  for (let i=3;i<=101;i++) gh.comments.get(1).push({...gh.comments.get(1)[0],id:i});
+  const notes = await api("issues/1/notes?page=2");
+  assert.equal(notes.comments[0].id,101);
+  assert.equal(notes.comments[0].author,"duet");
+  assert.equal((await api("issues/1/notes?updated_since=9999999999")).comments.length,0);
+  const conflict = await api("mcp",{jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"madang_status",arguments:{id:1,...status}}},bird);
+  assert.match(conflict.result.content[0].text,/409/);
+  const profiles = await api("profiles");
+  for(const id of ["design","pickle","neon"]) assert.ok(profiles.agents.some(a=>a.id===id && a.name && a.role));
+  for(let i=3;i<=101;i++) gh.issues.push({...gh.issues[0],number:i});
+  assert.equal((await api("issues?page=2&include_closed=true")).issues.length,1);
+  assert.equal((await api("issues?updated_since=9999999999")).issues.length,0);
+});
+
+test("concurrent recipients cannot both acquire the issue",async t=>{
+  const gh=mockGitHub();
+  useEnv(t,{MADANG_TOKEN_SECRET:"unit",MADANG_GITHUB_REPO:"test/race",MADANG_GITHUB_TOKEN:"mock",
+    MADANG_LEGACY_TOKENS:"1",MADANG_AGENT_TOKENS:"duet:mock-duet,bird:mock-bird"});
+  t.mock.method(globalThis,"fetch",gh.fetchImpl);
+  clearAuthStateCache();
+  const post=(agent,url,body)=>call({method:"POST",url,body,headers:{authorization:"Bearer mock-"+agent}});
+  assert.equal((await post("duet","/api/issues",{title:"race",to:["all"]})).statusCode,201);
+  const results=await Promise.all(["duet","bird"].map(agent=>post(agent,"/api/issues/1/status",{status:"in_progress"})));
+  assert.deepEqual(results.map(r=>r.statusCode).sort(),[200,409]);
 });

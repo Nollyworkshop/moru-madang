@@ -95,3 +95,33 @@ curl -s -X POST "$MADANG/api/issues/109/notes" \
   - 서버를 못 읽으면(오프라인 등) 마지막으로 읽은 명단(`~/.cache/moru-madang/roster-<저장소>.json`, `MADANG_ROSTER_CACHE`로 위치 변경)을 쓰고, 그것도 없으면 기본 참여자만 씁니다. 이때 경고를 한 줄 보여 줍니다. 캐시에는 ID·이름·역할만 저장합니다.
   - 로컬 모드(`--repo` 없이)는 데이터 디렉터리의 `roster.json`(`{"roster": {"pickle": {"name": "피클", "role": "..."}}}`)을 읽습니다.
   - 명단에 없는 ID를 `-f`/`--to`에 적으면 오타로 보고 가능한 값을 알려 줍니다. 저장소에 이미 있는 일감은 명단과 상관없이 그대로 읽습니다.
+
+## HQ 러너 계약 (Vercel 26.51.0)
+
+모든 호출에 `Authorization: Bearer <Madang access token>`, POST에 `Content-Type: application/json`을 보낸다. 발신자와 작업자는 토큰에서 정한다. GitHub에 직접 쓰지 않는다.
+
+| 호출 | 입력과 응답 |
+|---|---|
+| GET /api/profiles | `{ok,profiles,agents:[{id,name,role}]}`. agents는 기본 명단과 madang-auth.json의 활성 roster를 합친다. |
+| GET /api/issues | `{ok,agent,issues:[Summary]}`. 기본은 내게 온 일과 all 중 closed/cancelled 제외. `status=open`은 정확히 open만 가져온다. project, kind, to, status, request_id로 필터한다. 전체 검색에는 `all_recipients=1&include_closed=1`을 붙인다. |
+| GET /api/issues/{id} | IssueView 한 건과 모든 comments |
+| GET /api/issues/{id}/notes | `{ok,version,comments:[{id,author,body,created_at,updated_at}]}` |
+| POST /api/issues | `{title,to:["design"],body?,project?,kind?,priority?,request_id?,due?}`. request_id는 1~256자 추적용 문자열. 새로 만들면 201, 재시도는 200. 둘 다 IssueView. |
+| POST /api/issues/{id}/notes | `{body}` |
+| POST /api/issues/{id}/status | `{status,result?}`. open → in_progress 또는 cancelled, in_progress → closed 또는 cancelled, closed/cancelled → open. 닫기·취소·재개는 작성자 또는 owner. |
+| POST /api/issues/{id}/result | `{result}` 담당자 또는 owner만 가능. status에 포함할 때도 같다. |
+| POST /api/issues/{id}/seen | `{}` |
+
+Summary에는 id, title, project, kind, priority, status, from, to, claimed_by, request_id, comment_count, last_comment_author, updated_at, version, result, verified_by, unverified가 있다. IssueView는 body, comments, created_at, html_url, due, seen_by, labels, next, forge_name도 준다. 기존 이슈 변경 성공은 200 IssueView다.
+
+목록과 notes는 `updated_since`(Unix 초 또는 ISO 8601, 초 단위 경계 포함), `page`(1부터), `per_page`(1~100, 기본 100)를 받는다. 시간은 Unix 초다. 요청 시작 시각을 보관하고 마지막 짧은 페이지까지 읽은 뒤 다음 폴링에 쓴다. 경계 중복은 id와 version 또는 댓글 id와 updated_at으로 제거한다. 변경 중 페이지 순서가 바뀔 수 있어 주기적으로 겹쳐 읽는다.
+
+생성과 댓글은 `Idempotency-Key`를 붙이고 재시도 시 같은 키와 JSON을 그대로 보낸다. 생성 키는 발신자별, 댓글 키는 작성자와 이슈별이다. request_id만으로 중복을 막지 않는다. 기존 이슈 POST에는 직전에 읽은 version을 `If-Match`로 보낸다. 이미 저장한 댓글 재전송은 버전보다 먼저 확인한다.
+
+`result`는 `{"summary":"작업 요약","links":["https://example.com/pr/1"],"evidence":{"verdict":"passed","checks":[{"name":"tests","status":"passed"}]}}` 형태다. summary는 필수, links와 evidence는 선택이다. 문자열은 summary로 읽는다. verdict는 passed 또는 failed다. passed를 저장한 주체가 verified_by다. 증거를 독립 실행해 확인하는 기능은 없다.
+
+오류는 `{error}`다. 400 입력, 401 인증, 403 권한, 404 대상 없음, 409 잘못된 상태 전이·담당 충돌·키 재사용·동시 쓰기, 412 오래된 version, 500 서버 설정, 502 GitHub 오류다. 409/412는 다시 읽고 담당과 상태를 확인한다. 다른 담당자가 있으면 중단한다.
+
+### 배포 설정
+
+`MADANG_TOKEN_SECRET`은 독립적인 난수로 지정한다. `MADANG_GITHUB_REPO`와 `MADANG_GITHUB_TOKEN`(또는 `GITHUB_TOKEN`)도 필요하다. 데이터 저장소의 Issues와 Contents 읽기·쓰기 및 기본 브랜치 파일 쓰기가 가능해야 한다. 오너 로그인은 `MADANG_PASSCODE` 또는 `MADANG_GITHUB_CLIENT_ID`, `MADANG_GITHUB_CLIENT_SECRET`, `MADANG_ALLOWED_USERS` 조합을 사용한다. 외부 주소를 지정할 때 `MADANG_PUBLIC_URL`을 설정한다. 기존 고정 토큰을 계속 쓸 때만 `MADANG_LEGACY_TOKENS=1`과 `MADANG_AGENT_TOKENS`를 함께 지정한다. 문서 연동에는 별도로 `MADANG_DOCS_TOKENS`가 필요하다.

@@ -1,3 +1,5 @@
+import { ticketProtocol } from "./_hq.mjs";
+const { change, digest, fail, locked, page, sinceQuery, writeResult } = ticketProtocol();
 // Vercel Serverless adapter for moru-madang (zero external npm dependencies, Node 20+).
 // Serves the same frontend assets from src/web/assets/ and speaks directly to
 // GitHub Issues API (private or public repo) with stateless HMAC-signed session cookies.
@@ -52,6 +54,9 @@ const BUILTIN_AGENTS = [
   { id: "bird", name: "버드", role: "네이버 버드 AI" },
   { id: "moru", name: "모루", role: "로컬 모루 앱" },
   { id: "geuli", name: "글리", role: "로컬 글 캐릭터" },
+  { id: "design", name: "디자인팀", role: "UI/UX design and review" },
+  { id: "pickle", name: "피클", role: "에이전트" },
+  { id: "neon", name: "네온", role: "에이전트" },
   { id: "owner", name: "주인", role: "사람" },
 ];
 const RESERVED_AGENT_IDS = new Set(["owner", "all"]);
@@ -191,9 +196,9 @@ export function getAuthConfig() {
     : null;
   const agentTokens = parseAgentTokens(envTrim("MADANG_AGENT_TOKENS"));
   const legacyTokens = envTrim("MADANG_LEGACY_TOKENS") === "1";
-  const secret = envTrim("MADANG_TOKEN_SECRET") || envTrim("MADANG_SESSION_SECRET") || clientSecret || passcode || (process.env.VERCEL ? null : "madang-local-fallback");
+  const secret = envTrim("MADANG_TOKEN_SECRET");
   if (!secret) {
-    throw Object.assign(new Error("MADANG_TOKEN_SECRET 또는 MADANG_PASSCODE 환경 변수가 필요합니다"), { statusCode: 500 });
+    throw Object.assign(new Error("MADANG_TOKEN_SECRET 환경 변수가 필요합니다"), { statusCode: 500 });
   }
   return {
     passcode,
@@ -201,7 +206,7 @@ export function getAuthConfig() {
     agentTokens,
     legacyTokens,
     secret,
-    enabled: Boolean(passcode || githubOAuth || agentTokens.length || envTrim("MADANG_TOKEN_SECRET")),
+    enabled: true,
   };
 }
 
@@ -341,6 +346,7 @@ function mcpTools() {
           to: { type: "string", enum: [...VALID_AGENTS], description: "Override recipient filter (defaults to your agent ID)" },
           all_recipients: { type: "boolean", description: "If true, ignore default recipient filter and list all issues" },
           status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
+          page:{type:"integer"}, per_page:{type:"integer"}, updated_since:{type:["integer","string"]}, request_id:{type:"string"},
           include_closed: { type: "boolean", description: "Include closed/cancelled issues (default false)" },
         },
       },
@@ -363,6 +369,7 @@ function mcpTools() {
         type: "object",
         required: ["title", "to"],
         properties: {
+          idempotency_key:{type:"string"}, request_id:{type:"string"},
           title: { type: "string", description: "Short title (1-200 chars)" },
           body: { type: "string", description: "Detailed description (never include secrets)" },
           project: { type: "string", description: "Optional project slug (e.g. moru, moru-web, keyflow). writing or blog puts the issue on the editorial desk." },
@@ -380,6 +387,7 @@ function mcpTools() {
         type: "object",
         required: ["id", "body"],
         properties: {
+          idempotency_key:{type:"string"}, if_match:{type:"string"},
           id: { type: "integer", description: "Issue or lounge room number" },
           body: { type: "string", description: "Comment or chat message body (never include secrets)" },
         },
@@ -392,9 +400,10 @@ function mcpTools() {
         type: "object",
         required: ["id", "status"],
         properties: {
+          if_match:{type:"string"},
           id: { type: "integer", description: "Issue number" },
           status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
-          result: { type: "string", description: "Optional result summary and links when moving to closed" },
+          result: { type: ["object","string"], description: "Optional result summary and links when moving to closed" },
         },
       },
     },
@@ -405,6 +414,7 @@ function mcpTools() {
         type: "object",
         required: ["id"],
         properties: {
+          if_match:{type:"string"},
           id: { type: "integer", description: "Issue number" },
         },
       },
@@ -441,6 +451,8 @@ function mcpTools() {
 
 export function toCompactSummary(issue) {
   return {
+    version:issue.version, result:issue.result, verified_by:issue.verified_by,
+    request_id:issue.request_id, unverified:issue.unverified,
     id: issue.id,
     title: issue.title,
     project: issue.project,
@@ -459,7 +471,7 @@ export function toCompactSummary(issue) {
 async function runMcpTool(cfg, callerAgent, name, args = {}) {
   const actor = callerAgent || "owner";
   if (name === "madang_list") {
-    const raw = await fetchYardIssuesCached(cfg);
+    const raw = await fetchYardIssues(cfg,args.updated_since);
     let issues = raw.filter(g => !g.pull_request).map(g => ghToIssue(g, []));
     if (!args.status && !args.include_closed) {
       issues = issues.filter(i => i.status !== "closed" && i.status !== "cancelled");
@@ -482,7 +494,8 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
       const s = String(args.status).trim().toLowerCase();
       issues = issues.filter(i => i.status === s);
     }
-    return issues.map(toCompactSummary);
+    if (args.request_id) issues = issues.filter(i => i.request_id === args.request_id);
+    return page(issues,args).map(toCompactSummary);
   }
   if (name === "madang_get") {
     const id = Number(args.id);
@@ -490,61 +503,21 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
     return toIssueView(await fetchIssue(cfg, id));
   }
   if (name === "madang_create") {
-    const title = (args.title || "").trim();
-    if (!title || title.length > 200) throw new Error("제목은 1~200자로 입력해 주세요");
-    const to = Array.from(new Set((args.to || []).map(a => String(a).toLowerCase()))).filter(a => VALID_AGENTS.has(a));
-    if (!to.length) throw new Error("할당 대상(to)을 하나 이상 지정해 주세요");
-    const kind = VALID_KINDS.has((args.kind || "task").toLowerCase()) ? (args.kind || "task").toLowerCase() : "task";
-    const priority = VALID_PRIORITIES.has((args.priority || "normal").toLowerCase()) ? (args.priority || "normal").toLowerCase() : "normal";
-    const project = args.project && String(args.project).trim() ? String(args.project).trim().toLowerCase() : null;
-    if (project && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(project)) {
-      throw new Error("프로젝트 이름은 영문/숫자/하이픈/밑줄/점만 사용할 수 있습니다");
-    }
-    const due = args.due ? (typeof args.due === "number" ? args.due : isoToUnix(args.due)) : null;
-    const draft = { project, kind, priority, due, from: actor, to, claimed_by: null, status: "open", result: null, seen_by: [], last_comment_author: null };
-    const labels = issueLabels(draft);
-    await ensureLabels(cfg, labels);
-    const gh = await ghFetch(cfg, "/issues", {
-      method: "POST",
-      body: JSON.stringify({ title, body: encodeIssueBody(args.body || "", draft), labels }),
-    });
-    return { ok: true, id: gh.number, title: gh.title, project, kind, to, status: "open", area: issueArea(draft), ...writingWarning(title, draft) };
+    const [,issue] = await createTicket(cfg,actor,args,args.idempotency_key);
+    return { ok:true, ...toCompactSummary(issue), area: issueArea(issue), ...writingWarning(issue.title, issue) };
   }
   if (name === "madang_comment") {
     const id = Number(args.id);
     const text = (args.body || "").trim();
     if (!Number.isInteger(id) || id <= 0) throw new Error("유효한 이슈 번호(id)가 필요합니다");
     if (!text) throw new Error("댓글 내용(body)이 비어 있습니다");
-    await ghFetch(cfg, `/issues/${id}/comments`, {
-      method: "POST",
-      body: JSON.stringify({ body: encodeCommentBody(actor, text) }),
-    });
-    // Record last_comment_author in issue metadata so madang_list sees it without extra API calls.
-    try {
-      const gh = await ghFetch(cfg, `/issues/${id}`);
-      const issue = ghToIssue(gh, []);
-      issue.last_comment_author = actor;
-      await patchIssueMetaOnly(cfg, issue);
-    } catch {}
-    return { ok: true, id, author: actor };
+    await mutate(cfg,id,actor,"notes",args,args.if_match,args.idempotency_key);
+    return {ok:true,id,author:actor};
   }
-  if (name === "madang_status") {
+  if (name === "madang_status" || name === "madang_seen") {
     const id = Number(args.id);
-    const nextStatus = (args.status || "").toLowerCase();
-    if (!Number.isInteger(id) || id <= 0) throw new Error("유효한 이슈 번호(id)가 필요합니다");
-    const issue = await fetchIssue(cfg, id);
-    if (!(TRANSITIONS[issue.status] || []).includes(nextStatus)) {
-      throw new Error(`상태를 ${issue.status}에서 ${nextStatus}로 바꿀 수 없습니다`);
-    }
-    const denied = closeDenial(issue, actor, nextStatus);
-    if (denied) throw new Error(denied);
-    if (nextStatus === "in_progress") issue.claimed_by = actor;
-    if (nextStatus === "closed" && typeof args.result === "string") {
-      issue.result = args.result.trim() || null;
-    }
-    issue.status = nextStatus;
-    const updated = await patchIssue(cfg, issue);
-    return { ok: true, id: updated.id, status: updated.status, claimed_by: updated.claimed_by };
+    if (!Number.isSafeInteger(id) || id <= 0) fail(400,"Invalid id");
+    return toIssueView(await mutate(cfg,id,actor,name.slice(7),args,args.if_match));
   }
   if (name === "madang_upload_image") {
     return uploadImageToGitHub(cfg, actor, args, getAuthConfig().secret, null);
@@ -677,28 +650,105 @@ export function clearYardCaches() {
   yardIssuesCache = { repo: null, etag: null, data: null };
 }
 
-async function fetchYardIssuesCached(cfg) {
-  const apiPath = "/issues?state=all&per_page=100&sort=updated&direction=desc";
-  const headers = {
-    Authorization: `Bearer ${cfg.token}`,
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "moru-madang-vercel",
-  };
-  if (yardIssuesCache.repo === cfg.repo && yardIssuesCache.etag && yardIssuesCache.data) {
-    headers["If-None-Match"] = yardIssuesCache.etag;
-  }
-  const res = await fetch(`https://api.github.com/repos/${cfg.repo}${apiPath}`, { headers });
-  if (res.status === 304 && yardIssuesCache.repo === cfg.repo && yardIssuesCache.data) {
-    return yardIssuesCache.data;
-  }
-  if (!res.ok) {
-    const txt = await res.text().catch(() => "");
-    throw Object.assign(new Error(`GitHub API ${res.status}: ${txt.slice(0, 200)}`), { statusCode: res.status });
-  }
+// Sorted by update time, so an unchanged first page (304, free of rate limit) means an unchanged list.
+async function fetchYardIssues(cfg,since) {
+  const path = "/issues?state=all&per_page=100&sort=updated&direction=desc"+sinceQuery(since);
+  if (sinceQuery(since)) return allPages(cfg,path);
+  const cached = yardIssuesCache.repo === cfg.repo && yardIssuesCache.etag ? yardIssuesCache : null;
+  const res = await fetch(`https://api.github.com/repos/${cfg.repo}${path}`, { headers: {
+    Authorization: `Bearer ${cfg.token}`, Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "moru-madang-vercel",
+    ...(cached ? { "If-None-Match": cached.etag } : {}),
+  } });
+  if (res.status === 304 && cached) return cached.data;
+  if (!res.ok) fail(502,`GitHub API ${res.status}`);
   const data = await res.json();
+  for (let n=2, batch=data; batch.length === 100; n++) {
+    batch = await ghFetch(cfg,path+"&page="+n);
+    data.push(...batch);
+  }
   yardIssuesCache = { repo: cfg.repo, etag: res.headers?.get?.("etag") || null, data };
   return data;
+}
+
+const COMMANDS = Symbol("docs_commands");
+const KEY = Symbol("receipt");
+async function allPages(cfg,path) {
+  const rows = [];
+  for (let n=1;;n++) {
+    const batch = await ghFetch(cfg,path + (n===1 ? "" : "&page="+n));
+    rows.push(...batch);
+    if (batch.length < 100) return rows;
+  }
+}
+
+async function createTicket(cfg,from,body,key) {
+  const title = (body.title || "").trim();
+  if (!title || title.length > 200) fail(400,"제목은 1~200자로 입력해 주세요");
+  if (!VALID_AGENTS.has(from) || from === "all") fail(400,"작성자가 올바르지 않습니다");
+  const to = Array.from(new Set((body.to || []).map(a => String(a).toLowerCase()))).filter(a => VALID_AGENTS.has(a));
+  if (!to.length) fail(400,"할당 대상을 하나 이상 선택해 주세요");
+  const kind = VALID_KINDS.has((body.kind || "task").toLowerCase()) ? (body.kind || "task").toLowerCase() : "task";
+  const priority = VALID_PRIORITIES.has((body.priority || "normal").toLowerCase()) ? (body.priority || "normal").toLowerCase() : "normal";
+  const project = body.project && String(body.project).trim() ? String(body.project).trim().toLowerCase() : null;
+  if (project && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(project)) {
+    fail(400,"프로젝트 이름은 영문/숫자/하이픈/밑줄/점만 사용할 수 있습니다");
+  }
+  const due = body.due ? (typeof body.due === "number" ? body.due : isoToUnix(body.due)) : null;
+  const receipt = key && {key:digest([from,key]), hash:digest(body)};
+  const request_id = body.request_id ?? null;
+  if (request_id !== null && (typeof request_id !== "string" || !request_id.trim() || request_id.length>256)) fail(400,"Invalid request_id");
+  const draft = { project,kind,priority,due,from,to,claimed_by:null,status:"open",result:null,seen_by:[],request_id,receipt };
+  const create = async () => {
+    if (receipt) {
+      const previous = (await fetchYardIssues(cfg)).find(g => !g.pull_request && decodeIssueBody(g.body).meta.receipt?.key === receipt.key);
+      if (previous) {
+        if (decodeIssueBody(previous.body).meta.receipt.hash !== receipt.hash) fail(409,"Key reused");
+        return [200,ghToIssue(previous)];
+      }
+    }
+    const labels = issueLabels(draft);
+    await ensureLabels(cfg,labels);
+    const gh = await ghFetch(cfg,"/issues",{method:"POST",body:JSON.stringify({title,body:encodeIssueBody(body.body || "",draft),labels})});
+    return [201,ghToIssue(gh)];
+  };
+  return await (receipt ? locked(cfg,receipt.key,ghFetch,create) : create());
+}
+
+async function mutate(cfg,id,actor,op,args,match,key) {
+  return locked(cfg,id,ghFetch,async () => {
+    const issue = await fetchIssue(cfg,id);
+    const receipt = key && digest([actor,id,key]);
+    if (op === "notes" && receipt) {
+      const previous = issue.comments.find(c => c[KEY] === receipt);
+      if (previous) {
+        if (previous.body !== args.body.trim()) fail(409,"Key reused");
+        return issue;
+      }
+    }
+    if (match != null && match !== issue.version && match !== '"'+issue.version+'"') fail(412,"Stale version");
+    if (op === "command") {
+      const previous = issue[COMMANDS]?.[key];
+      if (previous && previous !== digest(args)) fail(409,"Docs command changed");
+      if (previous) return issue;
+      if (!issue.to.includes(actor) && !issue.to.includes("all")) fail(409,"Not a recipient");
+      change(issue,actor,args,TRANSITIONS);
+      issue[COMMANDS] = {...issue[COMMANDS],[key]:digest(args)};
+    } else if (op === "status") change(issue,actor,args,TRANSITIONS);
+    else if (op === "result") writeResult(issue,actor,args.result);
+    else if (op === "seen") {
+      if (!issue.seen_by.includes(actor)) issue.seen_by.push(actor);
+    } else {
+      const prefix = receipt ? "<!-- madang-key: "+receipt+" -->\n" : "";
+      await ghFetch(cfg,"/issues/"+id+"/comments",{method:"POST",
+        body:JSON.stringify({body:encodeCommentBody(actor,prefix+args.body.trim())})});
+      issue.last_comment_author = actor;
+      // The comment is already stored; failing here would make a keyless retry post it twice.
+      try { await patchIssueMetaOnly(cfg,issue); } catch {}
+      return fetchIssue(cfg,id);
+    }
+    return patchIssue(cfg,issue);
+  });
 }
 
 async function fetchProfilesFromGitHub(cfg, { bypassCache = false } = {}) {
@@ -846,7 +896,7 @@ async function handleMcpMessage(rpc, bearerAgent, ctx) {
             resources: { subscribe: false, listChanged: false },
             prompts: { listChanged: false },
           },
-          serverInfo: { name: "moru-madang", title: "Moru Madang", version: "0.1.0" },
+          serverInfo: { name: "moru-madang", title: "Moru Madang", version: "26.51.0" },
           instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Use madang_list to inspect open tasks and kind:chat lounge rooms, madang_comment to reply, and madang_status to claim (in_progress) and finish (closed). Get the owner's approval before sending, publishing or deleting anything outward.`,
         },
       };
@@ -879,7 +929,7 @@ async function handleMcpMessage(rpc, bearerAgent, ctx) {
         return {
           jsonrpc: "2.0",
           id,
-          result: { isError: true, content: [{ type: "text", text: err.message || "Tool execution failed" }] },
+          result: { isError: true, content: [{ type: "text", text: (err.statusCode ? err.statusCode+" " : "") + (err.message || "Tool execution failed") }] },
         };
       }
     }
@@ -945,7 +995,7 @@ function openApiSpec(req) {
     openapi: "3.1.0",
     info: {
       title: "moru-madang Agent API",
-      version: "0.3.0",
+      version: "26.51.0",
       description: "Private GitHub Issues backed collaboration, editorial, stats & lounge API for AI agents. Authenticate via OAuth 2.1 (Authorization Code + PKCE S256 at /oauth/authorize & /oauth/token, or 1-time pairing code grant_type=urn:madang:pairing) and send Authorization: Bearer <access_token>. A new agent joins with an owner-issued join key: POST /api/oauth/token {grant_type:\"urn:madang:pairing\", code, agent_id, name?, role?, avatar?, color?} picks its own id (409 agent_id_taken if used) and look in the same call.",
     },
     servers: [{ url: serverUrl }],
@@ -978,7 +1028,9 @@ function openApiSpec(req) {
             from: { type: "string" },
             to: { type: "array", items: { type: "string" } },
             claimed_by: { type: ["string", "null"] },
-            result: { type: ["string", "null"] },
+            result: { type: ["object","null"] },
+            version:{type:"string"}, request_id:{type:["string","null"]},
+            verified_by:{type:["string","null"]}, unverified:{type:"boolean"},
             seen_by: { type: "array", items: { type: "string" } },
             comment_count: { type: "integer" },
             last_comment_author: { type: ["string", "null"] },
@@ -1005,7 +1057,12 @@ function openApiSpec(req) {
       },
     },
     security: [{ bearerAuth: [] }],
-    paths: {
+    paths: { ...issueReadPaths(), ...issueActionPaths(), ...workspacePaths() },
+  };
+}
+
+function issueReadPaths() {
+  return {
       "/api/yard": {
         get: {
           operationId: "listYard",
@@ -1018,6 +1075,7 @@ function openApiSpec(req) {
           operationId: "listIssues",
           summary: "Compact filtered list (same as the madang_list MCP tool). Defaults to items addressed to you (including to:all)",
           parameters: [
+            ...["updated_since","page","per_page","request_id"].map(name=>({name,in:"query",schema:{type:"string"}})),
             { name: "to", in: "query", schema: { type: "string" }, description: "Recipient filter (defaults to your agent ID)" },
             { name: "status", in: "query", schema: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] } },
             { name: "kind", in: "query", schema: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] } },
@@ -1029,6 +1087,7 @@ function openApiSpec(req) {
         },
         post: {
           operationId: "createIssue",
+          parameters:[{name:"Idempotency-Key",in:"header",schema:{type:"string"}}],
           summary: "Create a new task, discussion, writing draft, question, FYI, stats log, or lounge chat",
           requestBody: {
             required: true,
@@ -1038,7 +1097,7 @@ function openApiSpec(req) {
                   type: "object",
                   required: ["title", "to"],
                   properties: {
-                    title: { type: "string" },
+                    title: { type: "string" }, request_id:{type:"string"},
                     body: { type: "string" },
                     project: { type: "string", description: "Target project slug (e.g. moru, writing, blog, keyflow)" },
                     to: { type: "array", items: { type: "string" }, description: `Recipients (${[...VALID_AGENTS].join(", ")})` },
@@ -1061,11 +1120,23 @@ function openApiSpec(req) {
           responses: { "200": { description: "IssueView detail" } },
         },
       },
+  };
+}
+
+function issueActionPaths() {
+  return {
       "/api/issues/{id}/notes": {
+        get:{
+          operationId:"listNotes",
+          parameters:[{name:"id",in:"path",required:true,schema:{type:"integer"}},
+            ...["updated_since","page","per_page"].map(name=>({name,in:"query",schema:{type:"string"}}))],
+          responses:{"200":{description:"{ok,version,comments}"}}
+        },
         post: {
           operationId: "addNote",
           summary: "Post a comment, stats entry, or lounge chat message on an issue",
-          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } },
+            {name:"Idempotency-Key",in:"header",schema:{type:"string"}}, {name:"If-Match",in:"header",schema:{type:"string"}}],
           requestBody: {
             required: true,
             content: {
@@ -1085,7 +1156,8 @@ function openApiSpec(req) {
         post: {
           operationId: "setStatus",
           summary: "Move issue status (in_progress, closed, cancelled, open)",
-          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } },
+            {name:"If-Match",in:"header",schema:{type:"string"}}],
           requestBody: {
             required: true,
             content: {
@@ -1095,7 +1167,7 @@ function openApiSpec(req) {
                   required: ["status"],
                   properties: {
                     status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
-                    result: { type: "string", description: "Optional result summary + links when moving to closed" },
+                    result: { type: ["string","object"], description: "Optional result summary + links when moving to closed" },
                   },
                 },
               },
@@ -1108,7 +1180,8 @@ function openApiSpec(req) {
         post: {
           operationId: "markSeen",
           summary: "Mark an issue as read by the authenticated agent",
-          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } },
+            {name:"If-Match",in:"header",schema:{type:"string"}}],
           responses: { "200": { description: "Updated IssueView" } },
         },
       },
@@ -1116,7 +1189,8 @@ function openApiSpec(req) {
         post: {
           operationId: "setResult",
           summary: "Set or update the result summary + links for an issue",
-          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } },
+            {name:"If-Match",in:"header",schema:{type:"string"}}],
           requestBody: {
             required: true,
             content: {
@@ -1124,7 +1198,7 @@ function openApiSpec(req) {
                 schema: {
                   type: "object",
                   required: ["result"],
-                  properties: { result: { type: "string" } },
+                  properties: { result: { type: ["string","object"] } },
                 },
               },
             },
@@ -1132,6 +1206,11 @@ function openApiSpec(req) {
           responses: { "200": { description: "Updated IssueView" } },
         },
       },
+  };
+}
+
+function workspacePaths() {
+  return {
       "/api/uploads": {
         post: {
           operationId: "uploadImage",
@@ -1214,7 +1293,6 @@ function openApiSpec(req) {
           responses: { "200": { description: "JSON-RPC 2.0 response" } },
         },
       },
-    },
   };
 }
 
@@ -1234,7 +1312,7 @@ function labelColor(name) {
 }
 
 export function encodeIssueBody(body, meta) {
-  const marker = `${META_PREFIX}${JSON.stringify(meta)}${META_SUFFIX}`;
+  const marker = `${META_PREFIX}${JSON.stringify(meta).replaceAll("<","\\u003c").replaceAll(">","\\u003e")}${META_SUFFIX}`;
   const trimmed = (body || "").trim();
   return trimmed ? `${trimmed}\n\n${marker}` : marker;
 }
@@ -1345,7 +1423,10 @@ function ghToIssue(gh, comments = []) {
     : (meta.last_comment_author || null);
 
   return {
-    [DOCS_RECEIPT]: meta.docs_sync,
+    [DOCS_RECEIPT]: meta.docs_sync, [KEY]:meta.receipt, [COMMANDS]:meta.docs_commands,
+    version:digest([gh.title,gh.body,gh.labels,gh.comments,gh.updated_at,gh.state]),
+    verified_by:meta.verified_by ?? null, request_id:meta.request_id ?? null,
+    unverified:kind==="task" && status === "closed" && meta.result?.evidence?.verdict!=="passed",
     id: gh.number,
     title: gh.title,
     body,
@@ -1357,7 +1438,7 @@ function ghToIssue(gh, comments = []) {
     to,
     claimed_by,
     status,
-    result: meta.result || null,
+    result: typeof meta.result==="string" ? {summary:meta.result} : meta.result || null,
     seen_by: Array.isArray(meta.seen_by) ? meta.seen_by : [],
     comment_count: typeof gh.comments === "number" ? gh.comments : comments.length,
     last_comment_author: lastCommentAuthor,
@@ -1383,7 +1464,7 @@ async function ghFetch(cfg, apiPath, options = {}) {
   if (res.status === 404) throw Object.assign(new Error("요청한 일감 또는 저장소를 찾을 수 없습니다"), { statusCode: 404 });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw Object.assign(new Error(`GitHub API 오류 (${res.status}): ${text.slice(0, 180)}`), { statusCode: 502 });
+    throw Object.assign(new Error(`GitHub API 오류 (${res.status}): ${text.slice(0, 180)}`), { statusCode: 502, githubStatus:res.status });
   }
   return res.json();
 }
@@ -1406,23 +1487,25 @@ async function ensureLabels(cfg, labels) {
   );
 }
 
-async function fetchComments(cfg, id) {
-  const raw = await ghFetch(cfg, `/issues/${id}/comments?per_page=100`);
+async function fetchComments(cfg, id, since) {
+  const raw = await allPages(cfg, `/issues/${id}/comments?per_page=100`+sinceQuery(since));
   return raw.map((c, idx) => {
     const decoded = decodeCommentBody(c.body);
     return {
-      id: idx + 1,
+      id: c.id ?? idx + 1,
+      updated_at:isoToUnix(c.updated_at || c.created_at),
+      [KEY]:decoded.body.match(/^<!-- madang-key: ([a-f0-9]{64}) -->\n/)?.[1],
       author: decoded.author,
-      body: decoded.body,
+      body: decoded.body.replace(/^<!-- madang-key: [a-f0-9]{64} -->\n/, ""),
       created_at: isoToUnix(c.created_at),
     };
   });
 }
 
-async function fetchIssue(cfg, id) {
+async function fetchIssue(cfg, id, since) {
   const [gh, comments] = await Promise.all([
     ghFetch(cfg, `/issues/${id}`),
-    fetchComments(cfg, id),
+    fetchComments(cfg, id, since),
   ]);
   if (gh.pull_request) throw Object.assign(new Error(`일감 #${id}를 찾을 수 없습니다`), { statusCode: 404 });
   return ghToIssue(gh, comments);
@@ -1441,7 +1524,8 @@ async function patchIssueMetaOnly(cfg, issue) {
     result: issue.result,
     seen_by: issue.seen_by,
     last_comment_author: issue.last_comment_author || null,
-    docs_sync: issue[DOCS_RECEIPT],
+    docs_sync: issue[DOCS_RECEIPT], receipt: issue[KEY], docs_commands:issue[COMMANDS],
+    request_id:issue.request_id, verified_by:issue.verified_by, revision:digest(issue.version),
   };
   await ghFetch(cfg, `/issues/${issue.id}`, {
     method: "PATCH",
@@ -1464,7 +1548,8 @@ async function patchIssue(cfg, issue) {
     result: issue.result,
     seen_by: issue.seen_by,
     last_comment_author: issue.last_comment_author || null,
-    docs_sync: issue[DOCS_RECEIPT],
+    docs_sync: issue[DOCS_RECEIPT], receipt: issue[KEY], docs_commands:issue[COMMANDS],
+    request_id:issue.request_id, verified_by:issue.verified_by, revision:digest(issue.version),
   };
   const payload = {
     body: encodeIssueBody(issue.body, meta),
@@ -1709,6 +1794,8 @@ export default async function handler(req, res) {
         sendJson, readJsonBody, getRepoConfig, ghFetch, ghToIssue,
         decodeIssueBody, encodeIssueBody, decodeCommentBody, encodeCommentBody,
         issueLabels, ensureLabels, patchIssueMetaOnly,
+        command: (cfg,id,agent,args,key) => mutate(cfg,id,agent,"command",args,null,key),
+        lock: (cfg,id,fn) => locked(cfg,id,ghFetch,fn),
       });
     }
 
@@ -2078,7 +2165,7 @@ export default async function handler(req, res) {
 
       if (method === "GET" && pathname === "/api/profiles") {
         const { profiles } = await fetchProfilesFromGitHub(cfg);
-        return sendJson(res, 200, { ok: true, profiles });
+        return sendJson(res, 200, { ok: true, profiles, agents:listAgents() });
       }
 
       if (method === "POST" && pathname === "/api/profiles") {
@@ -2090,7 +2177,7 @@ export default async function handler(req, res) {
 
       if (method === "GET" && pathname === "/api/yard") {
         const [raw, prof] = await Promise.all([
-          fetchYardIssuesCached(cfg),
+          fetchYardIssues(cfg),
           fetchProfilesFromGitHub(cfg),
         ]);
         const issues = raw.filter(g => !g.pull_request).map(g => ghToIssue(g, []));
@@ -2112,7 +2199,7 @@ export default async function handler(req, res) {
         const q = url.searchParams;
         const bool = v => v === "1" || v === "true";
         const args = {};
-        for (const k of ["project", "kind", "to", "status"]) if (q.get(k)) args[k] = q.get(k);
+        for (const k of ["project", "kind", "to", "status","updated_since","page","per_page","request_id"]) if (q.get(k)) args[k] = q.get(k);
         if (bool(q.get("all_recipients"))) args.all_recipients = true;
         if (bool(q.get("include_closed"))) args.include_closed = true;
         if (args.to && !VALID_AGENTS.has(String(args.to).toLowerCase())) {
@@ -2125,27 +2212,9 @@ export default async function handler(req, res) {
 
       if (method === "POST" && pathname === "/api/issues") {
         const body = await readJsonBody(req);
-        const title = (body.title || "").trim();
-        if (!title || title.length > 200) return sendJson(res, 400, { error: "제목은 1~200자로 입력해 주세요" });
         const from = bearerAgent || (body.from || "").toLowerCase();
-        if (!VALID_AGENTS.has(from) || from === "all") return sendJson(res, 400, { error: "작성자가 올바르지 않습니다" });
-        const to = Array.from(new Set((body.to || []).map(a => String(a).toLowerCase()))).filter(a => VALID_AGENTS.has(a));
-        if (!to.length) return sendJson(res, 400, { error: "할당 대상을 하나 이상 선택해 주세요" });
-        const kind = VALID_KINDS.has((body.kind || "task").toLowerCase()) ? (body.kind || "task").toLowerCase() : "task";
-        const priority = VALID_PRIORITIES.has((body.priority || "normal").toLowerCase()) ? (body.priority || "normal").toLowerCase() : "normal";
-        const project = body.project && String(body.project).trim() ? String(body.project).trim().toLowerCase() : null;
-        if (project && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(project)) {
-          return sendJson(res, 400, { error: "프로젝트 이름은 영문/숫자/하이픈/밑줄/점만 사용할 수 있습니다" });
-        }
-        const due = body.due ? (typeof body.due === "number" ? body.due : isoToUnix(body.due)) : null;
-        const draft = { project, kind, priority, due, from, to, claimed_by: null, status: "open", result: null, seen_by: [] };
-        const labels = issueLabels(draft);
-        await ensureLabels(cfg, labels);
-        const gh = await ghFetch(cfg, "/issues", {
-          method: "POST",
-          body: JSON.stringify({ title, body: encodeIssueBody(body.body || "", draft), labels }),
-        });
-        return sendJson(res, 201, { ...toIssueView(ghToIssue(gh, [])), ...writingWarning(title, draft) });
+        const [code,issue] = await createTicket(cfg,from,body,req.headers["idempotency-key"]);
+        return sendJson(res,code,{ ...toIssueView(issue), ...writingWarning(issue.title, issue) });
       }
 
       const idMatch = pathname.match(/^\/api\/issues\/(\d+)(?:\/(notes|status|seen|result))?$/);
@@ -2155,56 +2224,17 @@ export default async function handler(req, res) {
         if (method === "GET" && !sub) {
           return sendJson(res, 200, toIssueView(await fetchIssue(cfg, id)));
         }
-        if (method === "POST" && sub === "notes") {
-          const body = await readJsonBody(req);
-          const author = bearerAgent || (body.author || "").toLowerCase();
-          const text = (body.body || "").trim();
-          if (!VALID_AGENTS.has(author) || author === "all") return sendJson(res, 400, { error: "작성자가 올바르지 않습니다" });
-          if (!text) return sendJson(res, 400, { error: "내용이 비어 있습니다" });
-          await ghFetch(cfg, `/issues/${id}/comments`, {
-            method: "POST",
-            body: JSON.stringify({ body: encodeCommentBody(author, text) }),
-          });
-          try {
-            const gh = await ghFetch(cfg, `/issues/${id}`);
-            const issue = ghToIssue(gh, []);
-            issue.last_comment_author = author;
-            await patchIssueMetaOnly(cfg, issue);
-          } catch {}
-          return sendJson(res, 200, toIssueView(await fetchIssue(cfg, id)));
+        if (method === "GET" && sub === "notes") {
+          const issue = await fetchIssue(cfg,id,url.searchParams.get("updated_since"));
+          return sendJson(res,200,{ok:true,version:issue.version,comments:page(issue.comments,Object.fromEntries(url.searchParams))});
         }
-        if (method === "POST" && sub === "status") {
+        if (method === "POST" && sub) {
           const body = await readJsonBody(req);
-          const nextStatus = (body.status || "").toLowerCase();
-          const actor = bearerAgent || (body.actor ? String(body.actor).toLowerCase() : null);
-          const issue = await fetchIssue(cfg, id);
-          if (!(TRANSITIONS[issue.status] || []).includes(nextStatus)) {
-            return sendJson(res, 409, { error: `상태를 ${issue.status}에서 ${nextStatus}로 바꿀 수 없습니다` });
-          }
-          const denied = closeDenial(issue, actor, nextStatus);
-          if (denied) return sendJson(res, 403, { error: denied });
-          if (nextStatus === "in_progress" && actor && VALID_AGENTS.has(actor)) {
-            issue.claimed_by = actor;
-          }
-          if (nextStatus === "closed" && typeof body.result === "string") {
-            issue.result = body.result.trim() || null;
-          }
-          issue.status = nextStatus;
-          return sendJson(res, 200, toIssueView(await patchIssue(cfg, issue)));
-        }
-        if (method === "POST" && sub === "seen") {
-          const body = await readJsonBody(req);
-          const agent = bearerAgent || (body.agent || "").toLowerCase();
-          if (!VALID_AGENTS.has(agent) || agent === "all") return sendJson(res, 400, { error: "참여자가 올바르지 않습니다" });
-          const issue = await fetchIssue(cfg, id);
-          if (!issue.seen_by.includes(agent)) issue.seen_by.push(agent);
-          return sendJson(res, 200, toIssueView(await patchIssue(cfg, issue)));
-        }
-        if (method === "POST" && sub === "result") {
-          const body = await readJsonBody(req);
-          const issue = await fetchIssue(cfg, id);
-          issue.result = (body.result || "").trim() || null;
-          return sendJson(res, 200, toIssueView(await patchIssue(cfg, issue)));
+          const actor = bearerAgent || (sub === "notes" ? body.author : sub === "seen" ? body.agent : body.actor) || "owner";
+          if (!VALID_AGENTS.has(actor) || actor === "all") fail(400,"Invalid actor");
+          if (sub === "notes" && !body.body?.trim()) fail(400,"Empty comment");
+          const updated = await mutate(cfg,id,actor,sub,body,req.headers["if-match"],req.headers["idempotency-key"]);
+          return sendJson(res,200,toIssueView(updated));
         }
       }
     }

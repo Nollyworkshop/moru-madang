@@ -968,7 +968,8 @@ async function renderDrawer(id, fetchFresh = false) {
 
       <div class="body-box md-body ${issue.body ? "" : "empty"}">${issue.body ? renderRichText(issue.body) : "내용이 없습니다."}</div>
 
-      ${issue.result ? `<div><h3 class="sec-title">결과</h3><div class="result-box md-body">${renderRichText(issue.result)}</div></div>` : ""}
+      ${(issue.unverified || (issue.kind==="task" && issue.status==="closed" && issue.result?.evidence?.verdict!=="passed")) ? "<strong>검증 안 됨</strong>" : ""}
+      ${issue.result ? `<div><h3 class="sec-title">결과</h3><div class="result-box md-body">${renderRichText(issue.result.summary ?? issue.result)}</div></div>` : ""}
 
       <div class="action-panel">
         <div class="inline-row">
@@ -976,7 +977,7 @@ async function renderDrawer(id, fetchFresh = false) {
           <select id="move-actor">${agentOptions(keepActor)}</select>
           <button type="button" class="btn-ghost" id="mark-seen-btn" style="height:30px;padding:0 10px;font-size:12px;">읽음 표시</button>
         </div>
-        ${canClose ? `<textarea id="result-input-text" class="result-input" rows="2" placeholder="완료 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result || "")}</textarea>` : ""}
+        ${canClose ? `<textarea id="result-input-text" class="result-input" rows="2" placeholder="완료 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result?.summary || issue.result || "")}</textarea>` : ""}
         <div class="move-row">
           ${issue.next.map(n => `<button type="button" class="move-btn to-${esc(n.status)}" data-status="${esc(n.status)}">${esc(ACTION_LABELS[n.status] || n.action)}</button>`).join("")}
         </div>

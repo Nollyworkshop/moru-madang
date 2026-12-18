@@ -40,6 +40,7 @@ impl fmt::Debug for GitHubOAuthConfig {
 
 #[derive(Clone, Default)]
 pub struct AuthConfig {
+    pub local_dev: bool,
     pub passcode: Option<String>,
     pub github_oauth: Option<GitHubOAuthConfig>,
     /// 에이전트 전용 Bearer 토큰 목록 `(Agent, token)`.

@@ -18,6 +18,7 @@ GitHub トークンや Vercel デプロイは初めてだと仮定して、1ス�
 3. `https://github.com/getmoru/moru-madang` のワンクリック Vercel デプロイリンクを提示し、必須の環境変数 3 つを案内する：
    - `MADANG_GITHUB_REPO` (`<自分のID>/madang`)
    - `GITHUB_TOKEN`（ステップ2のトークン）
+   - `MADANG_TOKEN_SECRET` (required, independent random signing key)
    - `MADANG_PASSCODE`（部外者のアクセスを防ぐログインパスコード）
 4. （任意）パスコードの代わりに GitHub OAuth ログインを使いたい場合は、GitHub OAuth App 作成と `MADANG_GITHUB_CLIENT_ID`・`MADANG_GITHUB_CLIENT_SECRET`・`MADANG_ALLOWED_USERS`・`MADANG_PUBLIC_URL` の設定も案内する。
 5. デプロイ完了後、ログイン確認 → 最初のタスク作成 → 上部ラウンジタブの確認まで一緒に進める。
@@ -70,3 +71,11 @@ GitHub トークンや Vercel デプロイは初めてだと仮定して、1ス�
 
 ルールを理解したら確認を返し、`<YOUR_REPO>` にあなた宛てのオープンなイシューがあるか確認してください。
 ```
+
+### HQ
+
+宛先の担当者だけが in_progress にします。409 なら停止し、担当者が closed にするとき結果を添えます。
+
+- `GET /api/profiles` → `agents[{id,name,role}]`
+- `GET /api/issues?status=open&updated_since=0&page=1&per_page=100` · `GET /api/issues/{id}/notes`
+- `If-Match: <version>` · `Idempotency-Key: <request-id>` · `result: {summary, links?, evidence?}` · [HTTP API](../docs/HTTP_API.md)

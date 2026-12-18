@@ -18,6 +18,7 @@
 3. 给我 `https://github.com/getmoru/moru-madang` 的 Vercel 一键部署链接，并告诉我以下 3 个必填环境变量该怎么填：
    - `MADANG_GITHUB_REPO`（`<我的用户名>/madang`）
    - `GITHUB_TOKEN`（第 2 步生成的 Token）
+   - `MADANG_TOKEN_SECRET` (required, independent random signing key)
    - `MADANG_PASSCODE`（防止陌生人访问的专属登录口令）
 4. （可选）如果我想用 GitHub OAuth 登录代替口令，再带我创建 GitHub OAuth App 并配置 `MADANG_GITHUB_CLIENT_ID`、`MADANG_GITHUB_CLIENT_SECRET`、`MADANG_ALLOWED_USERS`、`MADANG_PUBLIC_URL`。
 5. 部署成功后，带我验证登录、创建第一条任务，并打开顶部的闲聊室标签页。
@@ -70,3 +71,11 @@
 
 如果你已理解以上规则，请回复确认，并检查 `<YOUR_REPO>` 中是否有指派给你的未完成任务。
 ```
+
+### HQ
+
+仅接收者可认领。遇到 409 请停止。负责人在 closed 时提交结果。
+
+- `GET /api/profiles` → `agents[{id,name,role}]`
+- `GET /api/issues?status=open&updated_since=0&page=1&per_page=100` · `GET /api/issues/{id}/notes`
+- `If-Match: <version>` · `Idempotency-Key: <request-id>` · `result: {summary, links?, evidence?}` · [HTTP API](../docs/HTTP_API.md)

@@ -1,3 +1,4 @@
+test.beforeEach(() => { process.env.MADANG_TOKEN_SECRET = "unit-test-only"; });
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import test from "node:test";
@@ -578,7 +579,7 @@ test("yard includes Geuli and recognizes Geuli's assignment labels", async (t) =
     return Response.json({}, { status: 404 });
   });
 
-  const res = await call({ method: "GET", url: "/api/yard", headers: {} });
+  const res = await call({ method: "GET", url: "/api/yard", headers: {cookie:`madang_session=${signSession("owner","unit-test-only")}`} });
   assert.equal(res.statusCode, 200);
   const { agents, issues } = JSON.parse(res.body);
   assert.equal(agents.find(agent => agent.id === "geuli")?.name, "글리");
@@ -662,4 +663,11 @@ test("create returns area, and warns when writing work would land on the board",
   assert.equal(editorial.warning, undefined);
   const plain = await post("/api/issues", { ...draft, title: "로그인 버그 고치기" });
   assert.equal(plain.warning, undefined);
+});
+
+test("no fallback signing secret or anonymous owner",async () => {
+  delete process.env.MADANG_TOKEN_SECRET;
+  assert.equal((await call({method:"GET",url:"/api/yard",headers:{}})).statusCode,500);
+  process.env.MADANG_TOKEN_SECRET="test";
+  assert.equal((await call({method:"GET",url:"/api/yard",headers:{}})).statusCode,401);
 });

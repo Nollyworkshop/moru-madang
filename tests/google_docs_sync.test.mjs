@@ -22,7 +22,7 @@ function fixture(number, to, state = "open", title = `Issue ${number}`) {
 }
 
 test("Docs endpoint scopes reads and writes and reconciles retries against GitHub", async t => {
-  const env = {
+  const env = { MADANG_TOKEN_SECRET:"docs-test",
     MADANG_DOCS_TOKENS: "bird:docs-bird,geuli:docs-geuli,owner:docs-owner,newcomer:docs-newcomer",
     MADANG_GITHUB_REPO: "test/docs",
     MADANG_GITHUB_TOKEN: "fake-github",
@@ -48,6 +48,7 @@ test("Docs endpoint scopes reads and writes and reconciles retries against GitHu
     const { pathname, searchParams } = new URL(url);
     const path = pathname.replace("/repos/test/docs", "");
     const data = options.body && JSON.parse(options.body);
+    if (path.startsWith("/contents/.madang/")) return Response.json(options.method==="PUT" ? {content:{sha:"lease"}} : {content:"MA==",sha:"free"});
     if (path === "/contents/madang-auth.json") {
       const state = { roster: { newcomer: { name: "Newcomer" } } };
       const content = Buffer.from(JSON.stringify(state)).toString("base64");
@@ -107,6 +108,11 @@ test("Docs endpoint scopes reads and writes and reconciles retries against GitHu
   }
   assert.equal(comments.length, 1);
   assert.equal((await request(path, "POST", "docs-bird", { ...comment, body: "edited" })).status, 409);
+  const start = {...comment,key:randomUUID(),body:"시작"};
+  const finish = {...comment,key:randomUUID(),body:"완료: 확인"};
+  assert.equal((await request(path,"POST","docs-geuli",start)).status,409);
+  for (const entry of [start,finish,finish,start]) assert.equal((await request(path,"POST","docs-bird",entry)).status,200);
+  assert.equal(decodeIssueBody(issues[0].body).meta.result.summary,"확인");
   const session = signSession("owner", getAuthConfig().secret);
   const issueView = await request("/api/issues/1", "GET", undefined, undefined, session);
   assert.deepEqual(issueView.body.comments.map(({ author, body }) => ({ author, body })), [

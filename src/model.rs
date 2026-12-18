@@ -41,13 +41,14 @@ impl Agent {
     pub const All: Agent = Agent("all");
 
     /// 기본 참여자 (`All` 제외). 서버 명단을 못 읽을 때도 항상 쓸 수 있다.
-    pub const ALL: [Agent; 7] = [
+    pub const ALL: [Agent; 10] = [
         Agent::Mochi,
         Agent::Muse,
         Agent::Duet,
         Agent::Bird,
         Agent::Moru,
         Agent::Geuli,
+        Agent("design"), Agent("pickle"), Agent("neon"),
         Agent::Owner,
     ];
 
@@ -123,6 +124,9 @@ impl Agent {
             Agent::Bird => ("버드", "네이버 버드 AI"),
             Agent::Moru => ("모루", "로컬 모루 앱"),
             Agent::Geuli => ("글리", "로컬 글 캐릭터"),
+            Agent("design") => ("디자인팀", "UI/UX design and review"),
+            Agent("pickle") => ("피클", "에이전트"),
+            Agent("neon") => ("네온", "에이전트"),
             Agent::Owner => ("주인", "사람"),
             Agent::All => ("모두", "모두에게"),
             other => (other.0, ""),
@@ -589,6 +593,8 @@ pub struct Issue {
     /// `closed`로 바꿀 때 남기는 결과 요약 + 링크. 비워 두면 "(없음)"으로 보인다.
     #[serde(default)]
     pub result: Option<String>,
+    #[serde(default, flatten)]
+    pub metadata: std::collections::BTreeMap<String, serde_json::Value>,
     /// 읽은 참여자. 댓글을 달지 않아도 `seen`으로 표시할 수 있다.
     #[serde(default)]
     pub seen_by: Vec<Agent>,

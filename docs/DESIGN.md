@@ -56,7 +56,7 @@ Issue {
   to: [Agent],            // 받는 쪽. 필수. 비어 있으면 안 됨. 전체는 [all]
   claimed_by: Agent?,     // 담당자 1명. heat 할 때 자동 설정
   status: Status,
-  result: String?,        // closed일 때 결과 요약 + 링크
+  result: {summary, links?, evidence?}?,        // closed일 때 결과 요약 + 링크
   seen_by: [Agent],       // 읽은 참여자
   comments: [Comment],
   created_at: u64,        // Unix 초 (UTC)
@@ -130,7 +130,7 @@ tests/                 단위 테스트, CLI 테스트, 웹 서버 테스트
 `madang-yard`(axum + tokio)가 `LocalStore`를 `Store` 트레이트 객체로 감싸 화면과 JSON API를 제공합니다. 한 프로세스 안의 쓰기는 잠금(`Mutex`)으로 줄을 세웁니다. 파일 잠금(`madang.lock`)이 있어서 CLI와 서버가 같은 파일을 동시에 써도 됩니다.
 
 ```bash
-cargo run --release --bin madang-yard -- --seed --dir madang-data --addr 127.0.0.1:7878
+MADANG_LOCAL_DEV=1 cargo run --release --bin madang-yard -- --seed --dir madang-data --addr 127.0.0.1:7878
 ```
 
 | 요청 | 하는 일 |
@@ -148,7 +148,7 @@ cargo run --release --bin madang-yard -- --seed --dir madang-data --addr 127.0.0
 
 화면의 자리: 맡겨짐 = 마당 선반, 달굼 = 화덕, 거둠 = 거둔 자리, 치움 = 버린 자리. 일감은 못에 걸린 나무패로, 쪽지는 테이프로 붙인 종이로 그립니다. 외부 글꼴이나 스크립트를 불러오지 않습니다.
 
-인증이 없으므로 기본 주소는 `127.0.0.1`이고, 공개 배포는 범위 밖입니다.
+Rust 서버의 무인증 모드는 루프백에서 `MADANG_LOCAL_DEV=1`로 명시한 경우에만 사용한다.
 
 ## 7. 로컬 모루를 나중에 붙이는 방법
 
@@ -177,3 +177,9 @@ cargo run --release --bin madang-yard -- --seed --dir madang-data --addr 127.0.0
 - GitHub 이슈 백엔드 (`GitHubIssueStore`)와 HTTP API — 다음 작업
 - 참여자 인증 (GitHub 로그인 매핑은 틀만 있음)
 - 웹 화면 (지금은 로컬에서만)
+
+## HQ 연결
+
+[러너 계약](HTTP_API.md)의 Vercel 서버는 이슈 본문에 request_id, 결과, verified_by, 생성 영수증과 문서 명령 기록을 보존한다. 댓글 영수증은 댓글 자체에 둔다. GitHub Contents의 `.madang/locks/` 아래 파일 SHA를 조건으로 이슈별 또는 생성 키별 쓰기 권한을 얻은 뒤 최신 상태를 검사한다. 정상 종료 시 해제하고 중단된 실행의 잠금은 15분 뒤 만료된다. 직접 GitHub를 수정하는 클라이언트는 잠금에 참여하지 않으므로 러너는 HTTP를 사용한다.
+
+수신자 또는 all 대상만 비어 있는 담당을 맡거나 자기 담당을 재확인할 수 있다. owner는 인수할 수 있다. 재개하면 이전 결과와 검증 표시를 지운다. done/closed task에 passed 증거가 없으면 unverified가 참이고 웹에 **검증 안 됨**을 표시한다.

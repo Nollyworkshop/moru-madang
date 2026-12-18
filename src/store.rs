@@ -326,6 +326,7 @@ impl Store for LocalStore {
                 claimed_by: None,
                 status: Status::Open,
                 result: None,
+                metadata: Default::default(),
                 seen_by: Vec::new(),
                 comments: Vec::new(),
                 created_at: t,
@@ -390,21 +391,7 @@ impl Store for LocalStore {
     fn set_status(&mut self, id: u64, status: Status, actor: Option<Agent>) -> Result<Issue> {
         self.with_locked_db(|db| {
             let issue = find_mut(db, id)?;
-            if !issue.status.can_transition_to(status) {
-                return Err(StoreError::InvalidTransition {
-                    from: issue.status,
-                    to: status,
-                });
-            }
-            if matches!(status, Status::Closed | Status::Cancelled) {
-                require_closer(issue, actor, status)?;
-            }
-            if status == Status::InProgress {
-                if let Some(a) = actor {
-                    issue.claimed_by = Some(a);
-                }
-            }
-            issue.status = status;
+            crate::claim_rules::apply_status(issue, status, actor)?;
             issue.updated_at = now();
             Ok(issue.clone())
         })
@@ -414,6 +401,8 @@ impl Store for LocalStore {
         let result = validate_body(result, true).map_err(StoreError::Invalid)?;
         self.with_locked_db(|db| {
             let issue = find_mut(db, id)?;
+            issue.metadata.remove("structured_result");
+            issue.metadata.remove("verified_by");
             issue.result = if result.is_empty() { None } else { Some(result) };
             issue.updated_at = now();
             Ok(issue.clone())

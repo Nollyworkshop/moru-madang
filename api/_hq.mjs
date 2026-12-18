@@ -1,0 +1,84 @@
+import { createHash, randomUUID } from "node:crypto";
+import { closeDenial } from "./_status-policy.mjs";
+
+export function ticketProtocol() {
+  function fail(statusCode, message) {
+    throw Object.assign(new Error(message), { statusCode });
+  }
+  const digest = data => createHash("sha256").update(JSON.stringify(data)).digest("hex");
+  const record = (v, keys) => v && typeof v === "object" && !Array.isArray(v)
+    && Object.keys(v).every(k => keys.includes(k));
+  const text = (s, n) => typeof s === "string" && s.length && [...s].length <= n;
+  function writeResult(issue, actor, input, closing = false) {
+    if (!closing && actor !== "owner" && (!actor || actor !== issue.claimed_by)) fail(403, "Only claimant or owner can write result");
+    const r = typeof input === "string" ? {summary: input} : input;
+    if (!record(r, ["summary","links","evidence"]) || !text(r.summary,4000)
+      || ("links" in r && !(Array.isArray(r.links) && r.links.length <= 20
+        && r.links.every(l => typeof l === "string" && l.startsWith("https://"))))) fail(400,"Invalid result");
+    const e = r.evidence;
+    if ("evidence" in r && (!record(e, ["commit","pr","checks","core_version","verdict"])
+      || !["passed","failed"].includes(e.verdict)
+      || [e.pr,e.core_version,e.commit].some(s => s != null && typeof s !== "string")
+      || (e.commit != null && !/^[0-9a-f]{7,40}$/.test(e.commit))
+      || ("checks" in e && !(Array.isArray(e.checks) && e.checks.length <= 50 && e.checks.every(c =>
+        record(c,["name","status"]) && text(c.name,200) && ["passed","failed","skipped"].includes(c.status)))))) fail(400,"Invalid evidence");
+    issue.result = r;
+    issue.verified_by = e?.verdict === "passed" ? actor : null;
+  }
+  function change(issue, actor, args, transitions) {
+    const next = args.status;
+    if (next === "in_progress") {
+      if (actor !== "owner" && ((issue.claimed_by && issue.claimed_by !== actor)
+        || !(issue.to.includes(actor) || issue.to.includes("all")))) fail(409,"Claim conflict");
+    }
+    if (!(transitions[issue.status] || []).includes(next) && !(next === "in_progress" && issue.status === next))
+      fail(409,"Invalid transition");
+    const denied = closeDenial(issue, actor, next);
+    if (denied) fail(403, denied);
+    if ("result" in args) {
+      if (next !== "closed") fail(400,"Result requires closed");
+      writeResult(issue,actor,args.result,true);
+    }
+    if (next === "open" && actor !== "owner" && actor !== issue.from) fail(403,"Author or owner required");
+    if (next === "open") {
+      issue.result = issue.verified_by = issue.claimed_by = null;
+    }
+    if (next === "in_progress") issue.claimed_by = actor;
+    issue.status = next;
+  }
+  function seconds(raw = 0) {
+    const n = Number.isFinite(+raw) ? +raw : Date.parse(raw)/1000;
+    if (!Number.isFinite(n) || n < 0 || n > 8640000000000) fail(400,"Invalid updated_since");
+    return Math.floor(n);
+  }
+  function sinceQuery(raw) {
+    const n = seconds(raw);
+    return n ? "&since="+encodeURIComponent(new Date((n-1)*1000).toISOString()) : "";
+  }
+  function page(rows, query) {
+    const size = Number(query.per_page ?? 100), index = Number(query.page ?? 1);
+    const since = seconds(query.updated_since);
+    if (![size,index].every(n => Number.isSafeInteger(n) && n > 0) || size > 100 || !Number.isFinite(since))
+      fail(400,"Invalid paging parameters");
+    return rows.filter(r => r.updated_at >= Math.floor(since)).slice((index-1)*size,index*size);
+  }
+
+  // GitHub Issues PATCH has no revision precondition. Serialize cooperating writers
+  // via the Contents API's expected blob SHA. A crashed writer leaves a bounded lease.
+  async function locked(cfg, key, gh, action) {
+    const path = "/contents/.madang/locks/" + digest(key);
+    let old;
+    try { old = await gh(cfg,path); } catch(e) { if (e.statusCode !== 404) throw e; }
+    if (old && Number(Buffer.from(old.content,"base64").toString().split(":")[0]) > Date.now())
+      fail(409,"Write in progress");
+    const put = (sha, value) => gh(cfg,path,{ method:"PUT", body:JSON.stringify({
+      sha, message:"Madang write lease", content:Buffer.from(value).toString("base64")
+    }) });
+    let lease;
+    try { lease = await put(old?.sha, (Date.now()+900000)+":"+randomUUID()); }
+    catch(e) { if ([409,422].includes(e.githubStatus)) fail(409,"Concurrent write"); throw e; }
+    try { return await action(); }
+    finally { await put(lease.content.sha,"0"); }
+  }
+  return { change, digest, fail, locked, page, sinceQuery, writeResult };
+}

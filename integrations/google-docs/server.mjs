@@ -40,8 +40,13 @@ export async function handleDocsSync(req, res, api) {
     if (!entry) return sendJson(res, 400, { error: "Invalid Docs outbox entry" });
     const cfg = getRepoConfig();
     const receipt = createHash("sha256").update(JSON.stringify([cfg.repo, agent, entry.key])).digest("hex");
+    if (entry.id && (entry.body === "시작" || /^완료:\s*\S/.test(entry.body))) {
+      const args = entry.body === "시작" ? {status:"in_progress"} : {status:"closed",result:entry.body.slice(3).trim()};
+      await api.command(cfg,entry.id,agent,args,receipt);
+      return sendJson(res,200,{ok:true,issue:entry.id});
+    }
     const issue = entry.id
-      ? await publishComment(cfg, agent, entry, receipt, api)
+      ? await api.lock(cfg,entry.id,() => publishComment(cfg, agent, entry, receipt, api))
       : await publishIssue(cfg, agent, entry, receipt, api);
     return sendJson(res, 200, { ok: true, issue });
   }

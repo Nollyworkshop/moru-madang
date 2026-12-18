@@ -62,18 +62,19 @@ struct AppState {
     store: SharedStore,
     source: SourceInfo,
     auth: AuthManager,
+    local_dev: bool,
 }
 
 pub fn shared(store: impl Store + Send + 'static) -> SharedStore {
     Arc::new(Mutex::new(Box::new(store)))
 }
 
-/// 마당 화면과 API를 담은 라우터 (기본 로컬 소스 표시, 인증 꺼짐).
+/// 마당 화면과 API를 담은 라우터 (기본 로컬 소스 표시, API 인증 필요).
 pub fn router(store: SharedStore) -> Router {
     router_with_options(store, SourceInfo::default(), AuthConfig::default())
 }
 
-/// 저장소 출처 정보를 함께 표시하는 라우터 (인증 꺼짐).
+/// 저장소 출처 정보를 함께 표시하는 라우터 (API 인증 필요).
 pub fn router_with_source(store: SharedStore, source: SourceInfo) -> Router {
     router_with_options(store, source, AuthConfig::default())
 }
@@ -83,6 +84,7 @@ pub fn router_with_options(store: SharedStore, source: SourceInfo, auth: AuthCon
     let state = AppState {
         store,
         source,
+        local_dev: auth.local_dev,
         auth: AuthManager::new(auth),
     };
     Router::new()
@@ -158,6 +160,8 @@ fn action_name(from: Status, to: Status) -> &'static str {
 
 #[derive(Serialize)]
 pub struct IssueView {
+    pub version: String,
+    pub unverified: bool,
     #[serde(flatten)]
     pub issue: Issue,
     /// 올라가는 화면 탭
@@ -178,7 +182,12 @@ pub fn issue_view(issue: Issue) -> IssueView {
             action: action_name(issue.status, s),
         })
         .collect();
+    use std::hash::{Hash,Hasher};
+    let mut h=std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_vec(&issue).unwrap_or_default().hash(&mut h);
     IssueView {
+        version:format!("{:x}",h.finish()),
+        unverified: issue.kind==Kind::Task && issue.status==Status::Closed && issue.metadata.get("structured_result").is_none_or(|v|v["evidence"]["verdict"]!="passed"),
         area: issue.area(),
         forge_name: issue.status.forge_name(),
         labels: issue.labels(),
@@ -275,7 +284,7 @@ fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<ApiCaller, ApiE
             agent: Some(agent),
         });
     }
-    if !state.auth.is_enabled() {
+    if state.local_dev && !state.auth.is_enabled() {
         return Ok(ApiCaller {
             user: None,
             agent: None,
@@ -517,6 +526,16 @@ async fn create_issue(
     Ok((StatusCode::CREATED, Json(issue_view(issue))))
 }
 
+fn check_version(headers: &HeaderMap, store: &dyn Store, id: u64) -> Result<(),ApiError> {
+    if let Some(value) = headers.get("if-match") {
+        let expected = value.to_str().unwrap_or_default().trim_matches('"');
+        if issue_view(store.get_issue(id)?).version != expected {
+            return Err(ApiError(StatusCode::PRECONDITION_FAILED, "Stale version".into()));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub struct NoteReq {
     #[serde(default)]
@@ -540,7 +559,9 @@ async fn add_note(
             .ok_or_else(|| bad("작성자(author)를 적어 주세요".into()))
             .and_then(|s| Agent::parse_known(s).map_err(bad))?,
     };
-    Ok(Json(issue_view(lock(&state.store).add_comment(id, author, &req.body)?)))
+    let mut store = lock(&state.store);
+    check_version(&headers, store.as_ref(), id)?;
+    Ok(Json(issue_view(store.add_comment(id, author, &req.body)?)))
 }
 
 #[derive(Deserialize)]
@@ -571,6 +592,7 @@ async fn set_status(
         },
     };
     let mut store = lock(&state.store);
+    check_version(&headers, store.as_ref(), id)?;
     // 상태를 먼저 바꿔, 거절된 요청이 결과를 덮어쓰지 않게 한다.
     let mut issue = store.set_status(id, status, actor)?;
     if status == Status::Closed {
@@ -603,7 +625,9 @@ async fn mark_seen(
             .ok_or_else(|| bad("참여자(agent)를 적어 주세요".into()))
             .and_then(|s| Agent::parse_known(s).map_err(bad))?,
     };
-    Ok(Json(issue_view(lock(&state.store).mark_seen(id, agent)?)))
+    let mut store = lock(&state.store);
+    check_version(&headers, store.as_ref(), id)?;
+    Ok(Json(issue_view(store.mark_seen(id, agent)?)))
 }
 
 #[derive(Deserialize)]
@@ -617,7 +641,10 @@ async fn set_result(
     Path(id): Path<u64>,
     req: Result<Json<ResultReq>, JsonRejection>,
 ) -> ApiResult<IssueView> {
-    require_auth(&state, &headers)?;
-    let Json(req) = req?;
-    Ok(Json(issue_view(lock(&state.store).set_result(id, &req.result)?)))
+    let caller=require_auth(&state,&headers)?;
+    let Json(req)=req?;
+    let mut store=lock(&state.store);
+    check_version(&headers, store.as_ref(), id)?;
+    if caller.agent.is_some() && caller.agent!=Some(Agent::Owner) && caller.agent!=store.get_issue(id)?.claimed_by {return Err(ApiError(StatusCode::FORBIDDEN,"Claim required".into()));}
+    Ok(Json(issue_view(store.set_result(id, &req.result)?)))
 }

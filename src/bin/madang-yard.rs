@@ -125,6 +125,7 @@ async fn main() -> std::process::ExitCode {
     };
 
     let auth_cfg = AuthConfig {
+        local_dev: args.addr.ip().is_loopback() && std::env::var("MADANG_LOCAL_DEV").as_deref() == Ok("1"),
         passcode: args.passcode.filter(|s| !s.trim().is_empty()),
         github_oauth,
         agent_tokens: args
@@ -134,11 +135,9 @@ async fn main() -> std::process::ExitCode {
             .unwrap_or_default(),
     };
 
-    if !args.addr.ip().is_loopback() && !auth_cfg.is_enabled() {
-        eprintln!(
-            "주의: {}에 열지만 로그인 잠금이 꺼져 있습니다. 외부 공개 시 MADANG_PASSCODE 또는 GitHub OAuth를 설정하세요.",
-            args.addr
-        );
+    if !auth_cfg.is_enabled() && !auth_cfg.local_dev {
+        eprintln!("Authentication required (loopback development only: MADANG_LOCAL_DEV=1)");
+        return std::process::ExitCode::FAILURE;
     }
 
     let listener = match tokio::net::TcpListener::bind(args.addr).await {
