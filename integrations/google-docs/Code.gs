@@ -3,16 +3,12 @@ const OUTBOX = "===== 보낸 답 =====";
 const POSTED = "(마당에 올림)";
 const RANGE_NAME = /^madang-outbox:(\d+):([\da-f-]{36})$/;
 
-// Run from an owner-only standalone project, manually or via an authenticated callback.
-function syncMadangDocs(phase) {
+// Run from an owner-only standalone project, manually or via a time-driven trigger.
+function syncMadangDocs() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) throw new Error("Sync busy; retry after the current execution");
   try {
     const props = PropertiesService.getScriptProperties();
-    const cooldownKey = phase === "start" || phase === "finish" ? `MADANG_LAST_SYNC_${phase.toUpperCase()}` : null;
-    if (cooldownKey && Date.now() - Number(props.getProperty(cooldownKey) || 0) < 60000) {
-      return true;
-    }
     const origin = props.getProperty("MADANG_ORIGIN")?.replace(/\/$/, "");
     const links = JSON.parse(props.getProperty("MADANG_DOCS_LINKS") || "[]");
     if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(origin || "") ||
@@ -33,52 +29,34 @@ function syncMadangDocs(phase) {
       }
     });
     if (failures.length) throw new Error(failures.join("; "));
-    if (cooldownKey) props.setProperty(cooldownKey, String(Date.now()));
-    return false;
   } finally {
     lock.releaseLock();
   }
 }
 
-// Optional fallback only when Gemini cannot invoke the web app.
-function installMadangHourlyTrigger() {
-  const minute = PropertiesService.getScriptProperties().getProperty("MADANG_GEMINI_MINUTE");
-  if (!/^(?:[0-9]|[1-5][0-9])$/.test(minute || "")) {
-    throw new Error("Set MADANG_GEMINI_MINUTE to 0–59");
-  }
+// Remove the old hourly trigger in the Apps Script console before installing.
+function installMadangHalfHourlyTrigger() {
   if (ScriptApp.getProjectTriggers().some(trigger => trigger.getHandlerFunction() === "syncMadangDocs")) {
     throw new Error("Remove the existing syncMadangDocs trigger before installing");
   }
-  ScriptApp.newTrigger("syncMadangDocs").timeBased().everyHours(1)
-    .nearMinute((Number(minute) + 40) % 60).create();
-}
-
-// Gemini calls this once at start and once after editing. Keep the key out of URLs.
-function doPost(e) {
-  const response = (ok, error, skipped) => ContentService.createTextOutput(JSON.stringify({ ok, error, skipped }))
-    .setMimeType(ContentService.MimeType.JSON);
-  const secret = PropertiesService.getScriptProperties().getProperty("MADANG_SYNC_KEY");
-  let key, phase;
-  try {
-    ({ key, phase } = JSON.parse(e.postData.contents));
-  } catch {
-    return response(false, "unauthorized");
-  }
-  if (!secret || typeof key !== "string" || key !== secret) {
-    return response(false, "unauthorized");
-  }
-  if (phase !== "start" && phase !== "finish") return response(false, "invalid_phase");
-  try {
-    const skipped = syncMadangDocs(phase);
-    return response(true, undefined, skipped);
-  } catch {
-    return response(false, "sync_failed");
-  }
+  ScriptApp.newTrigger("syncMadangDocs").timeBased().everyMinutes(30).create();
 }
 
 function syncMadangDocument(origin, link) {
   const { documentId } = link;
-  const inbox = formatMadangInbox(madangRequest(origin, link.token).inbox);
+  const props = PropertiesService.getScriptProperties();
+  const identity = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, origin + "\n" + link.token)
+    .map(byte => (byte & 255).toString(16).padStart(2, "0")).join("");
+  const stateKey = `MADANG_DOC_STATE_${documentId}`;
+  const state = JSON.parse(props.getProperty(stateKey) || "{}");
+  const modified = DriveApp.getFileById(documentId).getLastUpdated().getTime();
+  const cursor = state.identity === identity && state.modified === modified ? state.cursor : undefined;
+  const snapshot = madangRequest(origin, link.token, undefined, cursor);
+  if (snapshot.unchanged === true && cursor) {
+    props.setProperty(stateKey, JSON.stringify({ identity, modified, cursor: snapshot.cursor }));
+    return [];
+  }
+  const inbox = formatMadangInbox(snapshot.inbox);
   let doc = Docs.Documents.get(documentId);
   let section = readMadangSections(doc);
   const untracked = section.entries.filter(entry => !entry.receipt);
@@ -114,10 +92,14 @@ function syncMadangDocument(origin, link) {
     if (inbox) requests.push({ insertText: { location: { index: section.inboxStart }, text: inbox } });
   }
   updateMadangDocument(doc, documentId, requests);
+  // Use the pre-read timestamp. Concurrent edits and our own writes are seen next tick.
+  if (!failed.length && section.entries.length <= 20 && snapshot.cursor) {
+    props.setProperty(stateKey, JSON.stringify({ identity, modified, cursor: snapshot.cursor }));
+  }
   return failed;
 }
 
-function madangRequest(origin, token, payload) {
+function madangRequest(origin, token, payload, cursor) {
   const options = {
     headers: { Authorization: `Bearer ${token}` },
     followRedirects: false,
@@ -126,7 +108,8 @@ function madangRequest(origin, token, payload) {
   if (payload) Object.assign(options, {
     method: "post", contentType: "application/json", payload: JSON.stringify(payload),
   });
-  const response = UrlFetchApp.fetch(`${origin}/api/docs-sync`, options);
+  const query = cursor ? `?updated_since=${encodeURIComponent(cursor)}` : "";
+  const response = UrlFetchApp.fetch(`${origin}/api/docs-sync${query}`, options);
   if (response.getResponseCode() !== 200) throw new Error(`Madang HTTP ${response.getResponseCode()}`);
   return JSON.parse(response.getContentText());
 }

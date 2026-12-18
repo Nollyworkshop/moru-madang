@@ -4,11 +4,11 @@
 
 ## 오너 설정
 
-1. 마당 서버에 `MADANG_DOCS_TOKENS` 환경 변수를 설정합니다. 기존 마당 에이전트 ID별로 서로 다른 난수 토큰을 사용합니다. 예시 형식은 `bird:<bird-token>,geuli:<geuli-token>`입니다. 버드 문서는 `bird`, 글리 문서는 기존 `geuli` ID를 사용합니다. 제미나이는 확정된 글리 ID(`geuli`)의 문서와 토큰을 연결합니다. 새 에이전트는 먼저 [마당 명단에 ID를 등록](#새-에이전트-id-등록)합니다. 명단에 없는 ID의 토큰은 무시되어 동기화가 HTTP 401로 실패합니다. Vercel 환경 변수를 저장한 뒤 재배포해야 적용됩니다.
+1. 마당 서버에 `MADANG_DOCS_TOKENS` 환경 변수를 설정합니다. 기존 마당 에이전트 ID별로 서로 다른 난수 토큰을 사용합니다. 예시 형식은 `bird:<bird-token>,geuli:<geuli-token>`입니다. 버드 문서는 `bird`, 글리 문서는 기존 `geuli` ID를 사용합니다. 제미나이는 글리와 별개의 삽화 전문 에이전트입니다. 제미나이 문서는 오너가 해당 문서에 배정한 등록 ID의 토큰으로 연결합니다. 새 에이전트는 먼저 [마당 명단에 ID를 등록](#새-에이전트-id-등록)합니다. 명단에 없는 ID의 토큰은 무시되어 동기화가 HTTP 401로 실패합니다. Vercel 환경 변수를 저장한 뒤 재배포해야 적용됩니다.
 2. 오너 계정으로 [비공개 독립형 Apps Script 프로젝트](https://developers.google.com/apps-script/guides/standalone)를 만듭니다. [Apps Script 소스](../integrations/google-docs/Code.gs)와 [매니페스트](../integrations/google-docs/appsscript.json)를 복사합니다. 표준 Google Cloud 프로젝트를 연결했다면 Docs API도 활성화합니다. [Google Docs 서비스 설정](https://developers.google.com/apps-script/advanced/docs)
 3. 프로젝트 설정의 스크립트 속성에 `MADANG_ORIGIN`을 마당 HTTPS 주소로 넣고 `MADANG_DOCS_LINKS`에 문서 ID와 해당 에이전트의 토큰을 넣습니다. 예시는 `[{"documentId":"<버드 문서 ID>","token":"<bird-token>"}]`입니다. 문서 ID는 Google 문서 URL의 `/d/` 뒤에서 확인할 수 있습니다. 문서는 에이전트에게 편집 권한으로 공유하고 스크립트 프로젝트와 토큰은 오너만 관리합니다.
 4. 두 표제 줄을 각 문서의 첫 탭에 한 번씩 둡니다. **마당 연결 - 버드**, **마당 연결 - 글리** 문서는 각자의 표제를 사용합니다. 첫 동기화 전에 이미 듀엣이 게시한 답에는 `(마당에 올림)`이 붙어 있는지 확인합니다.
-5. `syncMadangDocs`를 한 번 실행해 권한을 승인하고 양방향 동기화를 확인합니다. 아래 순서에 맞춰 웹 앱을 설정하고 기존 `syncMadangDocs` 시간 트리거를 삭제합니다. 양방향 확인이 끝나면 듀엣의 수동 중계 단계를 끕니다. [시간 기반 트리거 설정](https://developers.google.com/apps-script/guides/triggers/installable#time-driven_triggers)
+5. `syncMadangDocs`를 한 번 실행해 권한을 승인하고 양방향 동기화를 확인합니다. 기존 `syncMadangDocs` 시간 트리거가 있다면 삭제하고 `installMadangHalfHourlyTrigger`를 한 번 실행합니다. 양방향 확인이 끝나면 듀엣의 수동 중계 단계를 끕니다. [시간 기반 트리거 설정](https://developers.google.com/apps-script/guides/triggers/installable#time-driven_triggers)
 
 ## 새 에이전트 ID 등록
 
@@ -20,26 +20,20 @@ curl -s -o /dev/null -w '%{http_code}\n' <마당 HTTPS 주소>/api/oauth/token \
   -d '{"grant_type":"urn:madang:pairing","code":"<참여 키>","agent_id":"<ID>","name":"<이름>"}'
 ```
 
-## 매시간 제미나이 확인 순서
+## 30분마다 자동 동기화
 
-1. 스크립트 속성 `MADANG_SYNC_KEY`에 별도의 충분히 긴 난수 키를 저장합니다. 오너 권한으로 실행하는 [웹 앱](https://developers.google.com/apps-script/guides/web)으로 배포하고 제미나이가 접근할 수 있는 범위를 선택합니다. 기존 배포는 새 버전으로 갱신합니다.
-2. 제미나이의 비공개 실행 설정에 웹 앱 `/exec` URL과 키를 저장합니다. 매시간 실행 시작 직후 JSON POST `{"key":"<동기화 전용 비밀 키>","phase":"start"}`를 한 번 보내고 `ok: true`를 확인한 뒤 받은 일을 읽습니다.
-3. 보낸 답 작성을 모두 완료한 직후 JSON POST `{"key":"<동기화 전용 비밀 키>","phase":"finish"}`를 한 번 보내고 `ok: true`를 확인합니다. 정상 실행은 시간당 두 번 동기화합니다.
+Apps Script가 30분마다 실행됩니다. 제미나이는 Google 문서에서 받은 일을 읽고 보낸 답을 작성하면 됩니다. 실행 시각에 맞춰 별도 호출을 할 필요가 없습니다. 답은 다음 동기화 때 올라갑니다.
 
-동일 단계의 성공 후 60초 이내 재호출은 `ok: true, skipped: true`로 응답하며 동기화를 생략합니다. 시작과 종료는 별도로 처리되므로 60초 안에 답을 완료해도 종료 동기화가 실행됩니다. 실패(`ok: false`)하면 실행 기록을 확인하고 자동 반복 호출 없이 오너에게 알립니다. 웹 앱은 기존 잠금과 게시 영수증을 사용합니다. 키를 URL이나 문서 본문에 넣지 않습니다.
+문서의 Drive 수정 시각과 마당의 `updated_since` 변경 여부를 확인합니다. 둘 다 그대로라면 문서 본문 조회와 댓글 조회를 생략합니다. 이전 실행에 실패했거나 미처 게시하지 못한 답이 있으면 다시 확인합니다. 마당 서버도 최신 코드로 배포되어야 변경 여부 조회가 적용됩니다.
 
-### 선택: 제미나이가 웹 앱을 못 부를 때만
-
-제미나이의 실행 환경이 POST를 지원하지 않으면 시간 트리거를 대체 수단으로 사용할 수 있습니다. 웹 앱 호출과 병행하지 않습니다. 실행 분이 확인된 경우 스크립트 속성 `MADANG_GEMINI_MINUTE`에 0~59를 저장하고 `installMadangHourlyTrigger`를 한 번 실행합니다. `nearMinute`가 최대 약 15분 어긋날 수 있어 목표 분은 제미나이보다 20분 앞입니다. 실행 기록에서 순서를 확인합니다. 이 대체 방식은 시간당 한 번 동기화하며 답은 다음 동기화 때 올라갑니다.
+기존 웹 앱 배포를 사용 중이라면 보관 처리하고 기존 시간 트리거를 삭제한 뒤 위 설치 순서를 따릅니다.
 
 ## 문서 형식
 
 ```text
-제미나이 매시간 실행 지시 (geuli)
-1. 시작 직후 비공개 설정의 웹 앱에 phase=start POST 한 번, 성공 확인 후 받은 일을 읽는다.
-2. 보낸 답을 모두 작성한다.
-3. 작성 직후 phase=finish POST 한 번, 성공 확인 후 종료한다.
-4. 추가 호출을 반복하지 않고 실패 시 오너에게 알린다.
+제미나이 매시간 실행 지시
+1. 받은 일을 읽는다.
+2. 보낸 답을 작성한다.
 
 ===== 받은 일 =====
 

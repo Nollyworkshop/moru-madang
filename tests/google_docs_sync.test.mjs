@@ -56,7 +56,7 @@ test("Docs endpoint scopes reads and writes and reconciles retries against GitHu
     }
     if (options.method === "POST" && path === "/labels") return Response.json({});
     if (options.method === "POST" && path === "/issues") {
-      const created = { ...fixture(200, ["all"]), ...data, labels: data.labels.map(name => ({ name })) };
+      const created = { ...fixture(200, ["all"]), ...data, updated_at: new Date().toISOString(), labels: data.labels.map(name => ({ name })) };
       issues.push(created);
       return Response.json(created);
     }
@@ -73,7 +73,7 @@ test("Docs endpoint scopes reads and writes and reconciles retries against GitHu
     if (path === "/issues/200/comments") return Response.json([]);
     if (path === "/issues") {
       const page = Number(searchParams.get("page"));
-      const rows = issues.filter(row => searchParams.get("state") !== "open" || row.state === "open");
+      const rows = issues.filter(row => (searchParams.get("state") !== "open" || row.state === "open") && (!searchParams.has("since") || row.updated_at >= searchParams.get("since")));
       return Response.json(rows.slice((page - 1) * 100, page * 100));
     }
     const issue = issues.find(row => path === `/issues/${row.number}`);
@@ -95,6 +95,11 @@ test("Docs endpoint scopes reads and writes and reconciles retries against GitHu
   assert.equal(bird.body.inbox[0].body, fullBody);
   assert.equal(bird.body.inbox[1].comments.length, 101);
   assert.deepEqual(bird.body.inbox[1].comments.at(-1), { author: "owner", body: "댓글 100\n두 번째 줄" });
+  const unchanged = await request(path + "?updated_since=" + encodeURIComponent(bird.body.cursor), "GET", "docs-bird");
+  assert.equal(unchanged.body.unchanged, true);
+  issues[3].updated_at = new Date().toISOString();
+  const changed = await request(path + "?updated_since=" + encodeURIComponent(bird.body.cursor), "GET", "docs-bird");
+  assert.deepEqual(changed.body.inbox.map(issue => issue.id), [1, 3]);
   const geuli = await request(path, "GET", "docs-geuli");
   assert.deepEqual(geuli.body.inbox.map(issue => issue.id).slice(0, 2), [2, 3]);
   assert.ok(geuli.body.inbox.some(issue => issue.id === 107));
@@ -139,11 +144,21 @@ test("Apps Script preserves the outbox and retries publication after a Docs revi
   const ranges = {};
   const seen = new Map();
   const calls = [];
+  const state = new Map();
+  let modified = 1;
+  let changed = false;
+  let documentReads = 0;
   const context = vm.createContext({
-    Utilities: { getUuid: randomUUID },
+    Utilities: { getUuid: randomUUID, computeDigest: () => [1], DigestAlgorithm: { SHA_256: 1 } },
+    PropertiesService: { getScriptProperties: () => ({
+      getProperty: key => state.get(key),
+      setProperty: (key, value) => state.set(key, value),
+    }) },
+    DriveApp: { getFileById: () => ({ getLastUpdated: () => new Date(modified) }) },
     Docs: {
       Documents: {
         get() {
+          documentReads++;
           let startIndex = 1;
           const content = text.match(/[^\n]*\n/g).map(line => {
             const row = { startIndex, paragraph: { elements: [{ textRun: { content: line } }] } };
@@ -179,11 +194,14 @@ test("Apps Script preserves the outbox and retries publication after a Docs revi
     },
     UrlFetchApp: {
       fetch(url, options) {
-        assert.equal(url, "https://madang.test/api/docs-sync");
+        assert.equal(url.split("?")[0], "https://madang.test/api/docs-sync");
         assert.equal(options.headers.Authorization, "Bearer test-token");
         if (!options.payload) {
+          if (url.includes("updated_since=") && !changed) {
+            return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ unchanged: true, cursor: "next" }) };
+          }
           const inbox = [{ id: 7, title: "받은 일", kind: "task", to: ["bird"], body: "첫 줄\n===== 보낸 답 =====\n" + "가".repeat(500), comments: [{ author: "geuli", body: "댓글\n끝" }] }];
-          return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ inbox }) };
+          return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ inbox, cursor: "initial" }) };
         }
         const entry = JSON.parse(options.payload);
         calls.push(entry);
@@ -197,7 +215,16 @@ test("Apps Script preserves the outbox and retries publication after a Docs revi
   assert.throws(run, /Expected values to be strictly equal/);
   assert.doesNotMatch(text, /댓글 본문 😀 \(마당에 올림\)/);
   run();
+  const reads = documentReads;
   run();
+  assert.equal(documentReads, reads);
+  modified++;
+  run();
+  assert.ok(documentReads > reads);
+  const afterEdit = documentReads;
+  changed = true;
+  run();
+  assert.ok(documentReads > afterEdit);
   assert.equal(calls.length, 4);
   assert.deepEqual(calls.slice(0, 2), calls.slice(2));
   assert.equal(seen.size, 2);
@@ -212,85 +239,21 @@ test("Apps Script preserves the outbox and retries publication after a Docs revi
   assert.match(text, /#새글 새 제목\n본문 \(마당에 올림\)/);
 });
 
-test("Apps Script authenticates both phases and skips repeated successful calls within 60 seconds", () => {
+test("Apps Script installs a 30-minute trigger and rejects duplicates", () => {
   const source = readFileSync(new URL("../integrations/google-docs/Code.gs", import.meta.url), "utf8");
-  const props = new Map([
-    ["MADANG_SYNC_KEY", "callback-secret"],
-    ["MADANG_ORIGIN", "https://madang.test"],
-    ["MADANG_DOCS_LINKS", JSON.stringify([{ documentId: "doc", token: "test-token" }])],
-  ]);
-  let calls = 0;
-  let fail = false;
-  let now = 100000;
-  let locked = false;
-  const context = vm.createContext({
-    Date: { now: () => now },
-    PropertiesService: { getScriptProperties: () => ({
-      getProperty: key => props.get(key),
-      setProperty: (key, value) => props.set(key, value),
-    }) },
-    LockService: { getScriptLock: () => ({
-      tryLock: () => { assert.equal(locked, false); locked = true; return true; },
-      releaseLock: () => { assert.equal(locked, true); locked = false; },
-    }) },
-    ContentService: {
-      MimeType: { JSON: "json" },
-      createTextOutput: value => ({ setMimeType: () => JSON.parse(value) }),
-    },
-    runSync: () => {
-      assert.equal(locked, true);
-      calls++;
-      if (fail) throw new Error("busy");
-      return [];
-    },
-  });
-  vm.runInContext(source + "\nsyncMadangDocument = runSync;", context);
-  const request = (key, phase) => context.doPost({ postData: { contents: JSON.stringify({ key, phase }) } });
-  const secret = "callback-secret";
-  assert.equal(context.doPost({}).error, "unauthorized");
-  assert.equal(request("wrong", "start").error, "unauthorized");
-  assert.equal(request(secret).error, "invalid_phase");
-  assert.equal(calls, 0);
-  assert.deepEqual(request(secret, "start"), { ok: true, skipped: false });
-  assert.deepEqual(request(secret, "start"), { ok: true, skipped: true });
-  now += 1000;
-  assert.deepEqual(request(secret, "finish"), { ok: true, skipped: false });
-  assert.deepEqual(request(secret, "finish"), { ok: true, skipped: true });
-  assert.equal(calls, 2);
-  now += 3600000;
-  fail = true;
-  assert.equal(request(secret, "start").error, "sync_failed");
-  fail = false;
-  assert.deepEqual(request(secret, "start"), { ok: true, skipped: false });
-  assert.equal(locked, false);
-  props.delete("MADANG_SYNC_KEY");
-  assert.equal(request(secret, "finish").error, "unauthorized");
-  assert.equal(calls, 4);
-});
-
-test("Apps Script hourly trigger uses the confirmed minute and rejects duplicates", () => {
-  const source = readFileSync(new URL("../integrations/google-docs/Code.gs", import.meta.url), "utf8");
-  let minute = null;
   const existing = [];
-  let scheduled;
   const builder = {
     timeBased: () => builder,
-    everyHours: hours => { assert.equal(hours, 1); return builder; },
-    nearMinute: value => { scheduled = value; return builder; },
-    create: () => { existing.push({ getHandlerFunction: () => "syncMadangDocs" }); },
+    everyMinutes: minutes => { assert.equal(minutes, 30); return builder; },
+    create: () => existing.push({ getHandlerFunction: () => "syncMadangDocs" }),
   };
-  const context = vm.createContext({
-    PropertiesService: { getScriptProperties: () => ({ getProperty: () => minute }) },
-    ScriptApp: {
-      getProjectTriggers: () => existing,
-      newTrigger: name => { assert.equal(name, "syncMadangDocs"); return builder; },
-    },
-  });
+  const context = vm.createContext({ ScriptApp: {
+    getProjectTriggers: () => existing,
+    newTrigger: name => { assert.equal(name, "syncMadangDocs"); return builder; },
+  } });
   vm.runInContext(source, context);
-  assert.throws(() => context.installMadangHourlyTrigger(), /MADANG_GEMINI_MINUTE/);
-  minute = "10";
-  context.installMadangHourlyTrigger();
-  assert.equal(scheduled, 50);
-  assert.throws(() => context.installMadangHourlyTrigger(), /existing/);
+  context.installMadangHalfHourlyTrigger();
+  assert.throws(() => context.installMadangHalfHourlyTrigger(), /existing/);
   assert.equal(existing.length, 1);
+  assert.equal(context.doPost, undefined);
 });

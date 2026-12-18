@@ -14,6 +14,21 @@ export async function handleDocsSync(req, res, api) {
   const method = (req.method || "GET").toUpperCase();
   if (method === "GET") {
     const cfg = getRepoConfig();
+    const cursor = new Date().toISOString();
+    const updatedSince = new URL(req.url, "https://madang.invalid").searchParams.get("updated_since");
+    if (updatedSince !== null) {
+      const timestamp = Date.parse(updatedSince);
+      if (!Number.isFinite(timestamp) || timestamp > Date.parse(cursor)) {
+        return sendJson(res, 400, { error: "Invalid updated_since" });
+      }
+      // Include closed/reassigned issues and overlap GitHub's second-resolution timestamps.
+      const since = encodeURIComponent(new Date(Math.max(0, timestamp - 1000)).toISOString());
+      let changed = false;
+      for await (const raw of pages(ghFetch, cfg, `/issues?state=all&since=${since}`)) {
+        if (!raw.pull_request) { changed = true; break; }
+      }
+      if (!changed) return sendJson(res, 200, { unchanged: true, cursor });
+    }
     const inbox = [];
     for await (const raw of pages(ghFetch, cfg, "/issues?state=open&sort=created&direction=asc")) {
       if (raw.pull_request) continue;
@@ -32,7 +47,7 @@ export async function handleDocsSync(req, res, api) {
         comments,
       });
     }
-    return sendJson(res, 200, { inbox });
+    return sendJson(res, 200, { inbox, cursor });
   }
 
   if (method === "POST") {
