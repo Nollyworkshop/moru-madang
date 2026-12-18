@@ -23,7 +23,7 @@ function fixture(number, to, state = "open", title = `Issue ${number}`) {
 
 test("Docs endpoint scopes reads and writes and reconciles retries against GitHub", async t => {
   const env = {
-    MADANG_DOCS_TOKENS: "bird:docs-bird,duet:docs-duet,owner:docs-owner,newcomer:docs-newcomer",
+    MADANG_DOCS_TOKENS: "bird:docs-bird,geuli:docs-geuli,owner:docs-owner,newcomer:docs-newcomer",
     MADANG_GITHUB_REPO: "test/docs",
     MADANG_GITHUB_TOKEN: "fake-github",
     MADANG_PASSCODE: "test-lock",
@@ -38,8 +38,11 @@ test("Docs endpoint scopes reads and writes and reconciles retries against GitHu
     }
   });
 
-  const issues = [fixture(1, ["bird"]), fixture(2, ["duet"]), fixture(3, ["all"]), fixture(4, ["bird"], "closed")];
-  issues.push(...Array.from({ length: 98 }, (_, i) => fixture(10 + i, ["duet"])), { ...fixture(108, ["all"]), pull_request: {} });
+  const issues = [fixture(1, ["bird"]), fixture(2, ["geuli"]), fixture(3, ["all"]), fixture(4, ["bird"], "closed")];
+  issues.push(...Array.from({ length: 98 }, (_, i) => fixture(10 + i, ["geuli"])), { ...fixture(108, ["all"]), pull_request: {} });
+  const fullBody = "첫 줄\n" + "가".repeat(500) + "\n마지막 줄";
+  issues[0].body = encodeIssueBody(fullBody, { to: ["bird"], kind: "task" });
+  const priorComments = Array.from({ length: 101 }, (_, i) => ({ body: `댓글 ${i}\n두 번째 줄` }));
   const comments = [];
   t.mock.method(globalThis, "fetch", async (url, options = {}) => {
     const { pathname, searchParams } = new URL(url);
@@ -61,6 +64,11 @@ test("Docs endpoint scopes reads and writes and reconciles retries against GitHu
       return Response.json(data);
     }
     if (path === "/issues/1/comments") return Response.json(comments);
+    if (path === "/issues/3/comments") {
+      const page = Number(searchParams.get("page"));
+      return Response.json(priorComments.slice((page - 1) * 100, page * 100));
+    }
+    if (/^\/issues\/\d+\/comments$/.test(path)) return Response.json([]);
     if (path === "/issues/200/comments") return Response.json([]);
     if (path === "/issues") {
       const page = Number(searchParams.get("page"));
@@ -83,13 +91,15 @@ test("Docs endpoint scopes reads and writes and reconciles retries against GitHu
   const bird = await request(path, "GET", "docs-bird");
   assert.equal(bird.headers["cache-control"], "no-store");
   assert.deepEqual(bird.body.inbox.map(issue => issue.id), [1, 3]);
-  assert.equal(bird.body.inbox[0].summary, "요약 두 번째 줄");
-  const duet = await request(path, "GET", "docs-duet");
-  assert.deepEqual(duet.body.inbox.map(issue => issue.id).slice(0, 2), [2, 3]);
-  assert.ok(duet.body.inbox.some(issue => issue.id === 107));
+  assert.equal(bird.body.inbox[0].body, fullBody);
+  assert.equal(bird.body.inbox[1].comments.length, 101);
+  assert.deepEqual(bird.body.inbox[1].comments.at(-1), { author: "owner", body: "댓글 100\n두 번째 줄" });
+  const geuli = await request(path, "GET", "docs-geuli");
+  assert.deepEqual(geuli.body.inbox.map(issue => issue.id).slice(0, 2), [2, 3]);
+  assert.ok(geuli.body.inbox.some(issue => issue.id === 107));
 
   const comment = { key: randomUUID(), createdAt: Date.now(), id: 1, body: "한 줄\n두 줄 😀", from: "owner" };
-  assert.equal((await request(path, "POST", "docs-duet", comment)).status, 404);
+  assert.equal((await request(path, "POST", "docs-geuli", comment)).status, 404);
   assert.equal((await request(path, "POST", "docs-bird", { ...comment, id: 108 })).status, 404);
   assert.equal((await request(path, "POST", "docs-bird", { ...comment, body: "" })).status, 400);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -108,7 +118,7 @@ test("Docs endpoint scopes reads and writes and reconciles retries against GitHu
   const created = issues.at(-1);
   const meta = decodeIssueBody(created.body).meta;
   assert.deepEqual([meta.from, meta.kind, meta.to], ["bird", "discuss", ["all"]]);
-  const seen = await request("/api/issues/200/seen", "POST", undefined, { agent: "duet" }, session);
+  const seen = await request("/api/issues/200/seen", "POST", undefined, { agent: "geuli" }, session);
   assert.equal(seen.status, 200);
   assert.equal(decodeIssueBody(created.body).meta.docs_sync, meta.docs_sync);
   assert.equal((await request(path, "POST", "docs-bird", post)).body.issue, 200);
@@ -166,7 +176,7 @@ test("Apps Script preserves the outbox and retries publication after a Docs revi
         assert.equal(url, "https://madang.test/api/docs-sync");
         assert.equal(options.headers.Authorization, "Bearer test-token");
         if (!options.payload) {
-          const inbox = [{ id: 7, title: "받은 일", kind: "task", to: ["bird"], summary: "===== 보낸 답 =====" }];
+          const inbox = [{ id: 7, title: "받은 일", kind: "task", to: ["bird"], body: "첫 줄\n===== 보낸 답 =====\n" + "가".repeat(500), comments: [{ author: "geuli", body: "댓글\n끝" }] }];
           return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ inbox }) };
         }
         const entry = JSON.parse(options.payload);
@@ -189,7 +199,9 @@ test("Apps Script preserves the outbox and retries publication after a Docs revi
     { id: 7, title: undefined, body: "===== 보낸 답 =====\n댓글 본문 😀" },
     { id: undefined, title: "새 제목", body: "본문" },
   ]);
-  assert.match(text, /#7 받은 일 \(task, bird\)\n요약: ===== 보낸 답 =====/);
+  assert.match(text, /#7 받은 일 \(task, bird\)\n본문:\n> 첫 줄\n> ===== 보낸 답 =====/);
+  assert.ok(text.includes("가".repeat(500)));
+  assert.ok(text.includes("댓글 (geuli):\n> 댓글\n> 끝"));
   assert.match(text, /#4 기존 답 \(마당에 올림\)\n#7\n===== 보낸 답 =====\n댓글 본문 😀 \(마당에 올림\)/);
   assert.match(text, /#새글 새 제목\n본문 \(마당에 올림\)/);
 });

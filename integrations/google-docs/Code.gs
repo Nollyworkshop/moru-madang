@@ -98,9 +98,12 @@ function updateMadangDocument(doc, documentId, requests) {
 function formatMadangInbox(issues) {
   if (!Array.isArray(issues)) throw new Error("Missing inbox");
   const line = value => String(value).replace(/[\u0000-\u001f\u2028\u2029]+/g, " ").trim();
+  // Prefix every content line so embedded headings cannot become section separators.
+  const quote = value => String(value).split(/\r?\n/).map(row => `> ${row}\n`).join("");
   return issues.map(issue =>
     `#${issue.id} ${line(issue.title)} (${line(issue.kind)}, ${line(issue.to.join(", "))})\n` +
-    (issue.summary ? `요약: ${line(issue.summary)}\n` : "") + "\n"
+    (issue.body ? `본문:\n${quote(issue.body)}` : "") +
+    (issue.comments || []).map(comment => `댓글 (${line(comment.author)}):\n${quote(comment.body)}`).join("") + "\n"
   ).join("");
 }
 

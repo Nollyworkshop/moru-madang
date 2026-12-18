@@ -4,7 +4,7 @@ export const DOCS_RECEIPT = Symbol("docs receipt");
 const PAGE_SIZE = 100;
 
 export async function handleDocsSync(req, res, api) {
-  const { sendJson, readJsonBody, getRepoConfig, ghFetch, ghToIssue } = api;
+  const { sendJson, readJsonBody, getRepoConfig, ghFetch, ghToIssue, decodeCommentBody } = api;
   res.setHeader("Cache-Control", "no-store");
   const token = String(req.headers?.authorization || "").match(/^Bearer (\S+)$/i)?.[1];
   const matches = token ? api.tokens.filter(entry => api.tokenEquals(entry.token, token)) : [];
@@ -19,12 +19,17 @@ export async function handleDocsSync(req, res, api) {
       if (raw.pull_request) continue;
       const issue = ghToIssue(raw);
       if (!isRecipient(issue, agent)) continue;
+      const comments = [];
+      for await (const comment of pages(ghFetch, cfg, `/issues/${issue.id}/comments?sort=created&direction=asc`)) {
+        comments.push(decodeCommentBody(comment.body));
+      }
       inbox.push({
         id: issue.id,
         title: issue.title,
         kind: issue.kind,
         to: issue.to,
-        summary: issue.body.replace(/\s+/g, " ").slice(0, 240),
+        body: issue.body,
+        comments,
       });
     }
     return sendJson(res, 200, { inbox });
