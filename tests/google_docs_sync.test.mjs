@@ -149,7 +149,7 @@ test("Apps Script preserves the outbox and retries publication after a Docs revi
   let changed = false;
   let documentReads = 0;
   const context = vm.createContext({
-    Utilities: { getUuid: randomUUID, computeDigest: () => [1], DigestAlgorithm: { SHA_256: 1 } },
+    Utilities: { getUuid: randomUUID, formatDate: () => "2026-12-19 15:00", computeDigest: () => [1], DigestAlgorithm: { SHA_256: 1 } },
     PropertiesService: { getScriptProperties: () => ({
       getProperty: key => state.get(key),
       setProperty: (key, value) => state.set(key, value),
@@ -234,6 +234,8 @@ test("Apps Script preserves the outbox and retries publication after a Docs revi
   ]);
   assert.match(text, /#7 받은 일 \(task, bird\)\n본문:\n> 첫 줄\n> ===== 보낸 답 =====/);
   assert.ok(text.includes("가".repeat(500)));
+  assert.match(text, /===== 받은 일 =====\n받은 일 갱신: 2026-12-19 15:00 KST · 1건\n#7 /);
+  assert.equal(text.match(/^받은 일 갱신:/gm).length, 1);
   assert.ok(text.includes("댓글 (geuli):\n> 댓글\n> 끝"));
   assert.match(text, /#4 기존 답 \(마당에 올림\)\n#7\n===== 보낸 답 =====\n댓글 본문 😀 \(마당에 올림\)/);
   assert.match(text, /#새글 새 제목\n본문 \(마당에 올림\)/);
@@ -289,6 +291,7 @@ test("Gemini docs sync honors MADANG_DOCS_LINKS agent binding and preserves Driv
       comments.push(data);
       return Response.json(data);
     }
+    if (path === "/issues/251/comments") return Response.json([]);
     if (path === "/issues/176/comments") return Response.json(comments);
     if (path === "/issues/176") {
       if (options.method === "PATCH") Object.assign(issues[0], data);
@@ -297,6 +300,11 @@ test("Gemini docs sync honors MADANG_DOCS_LINKS agent binding and preserves Driv
     if (path === "/issues") return Response.json(issues);
     assert.fail(`Unexpected API request ${path}`);
   });
+
+  // Gemini receives to:all issues next to its own.
+  issues.push(fixture(251, ["all"]));
+  const inboxRes = await request("/api/docs-sync", "GET", "docs-gemini");
+  assert.deepEqual(inboxRes.body.inbox.map(issue => issue.id), [176, 251]);
 
   // Mismatched X-Madang-Agent is rejected fail-closed (403).
   const mismatch = await request("/api/docs-sync", "GET", "docs-geuli", undefined, undefined, { "x-madang-agent": "gemini" });
@@ -315,7 +323,7 @@ test("Gemini docs sync honors MADANG_DOCS_LINKS agent binding and preserves Driv
   const postedEntries = [];
   const context = vm.createContext({
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
-    Utilities: { getUuid: randomUUID, computeDigest: () => [1], DigestAlgorithm: { SHA_256: 1 } },
+    Utilities: { getUuid: randomUUID, formatDate: () => "2026-12-19 15:00", computeDigest: () => [1], DigestAlgorithm: { SHA_256: 1 } },
     PropertiesService: { getScriptProperties: () => ({
       getProperty: key => state.get(key),
       setProperty: (key, value) => state.set(key, value),
@@ -363,6 +371,8 @@ test("Gemini docs sync honors MADANG_DOCS_LINKS agent binding and preserves Driv
   context.syncMadangDocs();
   assert.ok(seenHeaders.every(h => h["X-Madang-Agent"] === "gemini"));
   assert.equal(postedEntries.length, 1);
+  // An empty inbox still shows that the sync ran.
+  assert.match(text, /===== 받은 일 =====\n받은 일 갱신: 2026-12-19 15:00 KST · 0건\n===== 보낸 답 =====/);
   assert.equal(postedEntries[0].body, `삽화 올렸습니다.\n${driveLink}`);
 
   // Forward the exact Apps Script payload to /api/docs-sync and verify the Drive link lands verbatim as a gemini comment.
@@ -374,6 +384,10 @@ test("Gemini docs sync honors MADANG_DOCS_LINKS agent binding and preserves Driv
   assert.deepEqual(detail.body.comments.map(({ author, body }) => ({ author, body })), [
     { author: "gemini", body: `삽화 올렸습니다.\n${driveLink}` },
   ]);
+
+  // A failing document reports its cause.
+  context.UrlFetchApp.fetch = () => ({ getResponseCode: () => 401 });
+  assert.throws(() => context.syncMadangDocs(), /sync interrupted \(Madang HTTP 401\)/);
 
   // Invalid agent id in MADANG_DOCS_LINKS is rejected by Apps Script.
   state.set("MADANG_DOCS_LINKS", JSON.stringify([{ documentId: "doc-gemini-example", agent: "Bad Agent", token: "docs-gemini" }]));

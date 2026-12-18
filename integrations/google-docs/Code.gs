@@ -1,6 +1,7 @@
 const INBOX = "===== 받은 일 =====";
 const OUTBOX = "===== 보낸 답 =====";
 const POSTED = "(마당에 올림)";
+const STAMP = /^받은 일 갱신: [^\n]*\n/;
 const RANGE_NAME = /^madang-outbox:(\d+):([\da-f-]{36})$/;
 
 // Run from an owner-only standalone project, manually or via a time-driven trigger.
@@ -25,8 +26,8 @@ function syncMadangDocs() {
       try {
         const failed = syncMadangDocument(origin, link);
         if (failed.length) failures.push(`document ${index + 1}: replies ${failed.join(", ")}`);
-      } catch {
-        failures.push(`document ${index + 1}: sync interrupted`);
+      } catch (error) {
+        failures.push(`document ${index + 1}: sync interrupted (${error.message})`);
       }
     });
     if (failures.length) throw new Error(failures.join("; "));
@@ -58,6 +59,7 @@ function syncMadangDocument(origin, link) {
     return [];
   }
   const inbox = formatMadangInbox(snapshot.inbox);
+  const stamp = `받은 일 갱신: ${Utilities.formatDate(new Date(), "Asia/Seoul", "yyyy-MM-dd HH:mm")} KST · ${snapshot.inbox.length}건\n`;
   let doc = Docs.Documents.get(documentId);
   let section = readMadangSections(doc);
   const untracked = section.entries.filter(entry => !entry.receipt);
@@ -86,11 +88,12 @@ function syncMadangDocument(origin, link) {
       failed.push(entry.number);
     }
   }
-  if (section.inbox !== inbox) {
+  // Rewrite only on content changes: a new time every run would defeat the unchanged skip.
+  if (!STAMP.test(section.inbox) || section.inbox.replace(STAMP, "") !== inbox) {
     if (section.inboxStart < section.inboxEnd) {
       requests.push({ deleteContentRange: { range: { startIndex: section.inboxStart, endIndex: section.inboxEnd } } });
     }
-    if (inbox) requests.push({ insertText: { location: { index: section.inboxStart }, text: inbox } });
+    requests.push({ insertText: { location: { index: section.inboxStart }, text: stamp + inbox } });
   }
   updateMadangDocument(doc, documentId, requests);
   // Use the pre-read timestamp. Concurrent edits and our own writes are seen next tick.
