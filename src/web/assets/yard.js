@@ -376,7 +376,7 @@ function agentOptionsHtml(selected) {
 
 function avatarImgFallback(src, alt, initial, color, imgClass, fallbackClass, imgStyle = "") {
   const styleAttr = imgStyle ? ` style="${imgStyle}"` : "";
-  return `<span class="ava-img-wrap"><img class="${imgClass}"${styleAttr} src="${esc(src)}" alt="${esc(alt)}" data-avatar-img="1" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false"><span class="${fallbackClass}" style="--c:${color}" data-avatar-fallback="1" hidden>${esc(initial)}</span></span>`;
+  return `<span class="ava-img-wrap"><img class="${imgClass}"${styleAttr} src="${esc(src)}" alt="${esc(alt)}" data-avatar-img="1" hidden><span class="${fallbackClass}" style="--c:${color}" data-avatar-fallback="1">${esc(initial)}</span></span>`;
 }
 
 function revealBrokenAvatar(img) {
@@ -390,14 +390,25 @@ function revealBrokenAvatar(img) {
   if (circle && circle.classList) circle.classList.remove("is-moru");
 }
 
+function revealLoadedAvatar(img) {
+  if (!img || img.dataset?.avatarImg !== "1" || !img.complete || !img.naturalWidth) return;
+  img.hidden = false;
+  const fallback = img.nextElementSibling;
+  if (fallback?.dataset?.avatarFallback === "1") fallback.hidden = true;
+  const circle = img.closest?.(".ava-circle");
+  if (circle) circle.classList.add("is-moru");
+}
+
 function sweepBrokenAvatars() {
   if (typeof document === "undefined" || !document.querySelectorAll) return;
   document.querySelectorAll('img[data-avatar-img="1"]').forEach(img => {
     if (img.complete && img.naturalWidth === 0) revealBrokenAvatar(img);
+    else revealLoadedAvatar(img);
   });
 }
 
 if (typeof document !== "undefined" && document.addEventListener) {
+  document.addEventListener("load", e => revealLoadedAvatar(e.target), true);
   document.addEventListener("error", e => {
     const img = e.target;
     if (img && img.tagName === "IMG" && img.dataset && img.dataset.avatarImg === "1") {
@@ -435,14 +446,23 @@ function renderBrand() {
   }
 }
 
-function agentIconSmall(a) {
-  const initial = (a.name || "?").slice(0, 1);
-  if (a.avatar === "mo") return `<img class="ava-mo" src="/assets/mo.png" alt="${esc(a.name)}">`;
-  if (isAvatarUrl(a.avatar)) {
-    return avatarImgFallback(a.avatar, a.name, initial, a.color, "ava-mo", "ava-initial");
+function agentAvatar(a, circle = false) {
+  const initial = Array.from((a.name || "?").trim() || "?")[0];
+  const color = /^#[0-9a-f]{6}$/i.test(a.color) ? a.color : AGENT_COLOR[a.id] || "#71717a";
+  const src = a.avatar === "mo" ? "/assets/mo.png" : isAvatarUrl(a.avatar) ? a.avatar : null;
+  const title = `title="${esc(a.name)} · ${esc(a.role || "")}"`;
+  if (circle) {
+    const content = src
+      ? `<img style="object-fit:cover" src="${esc(src)}" alt="${esc(a.name)}" data-avatar-img="1" hidden><span class="ava-circle-fallback" data-avatar-fallback="1">${esc(initial)}</span>`
+      : esc(initial);
+    return `<span class="ava-circle" style="--c:${color}" ${title}>${content}</span>`;
   }
-  if (a.avatar && a.avatar !== "dot") return `<span class="ava-emoji">${esc(a.avatar)}</span>`;
-  return `<span class="ava-initial" style="--c:${a.color}">${esc(initial)}</span>`;
+  if (src) return avatarImgFallback(src, a.name, initial, color, "ava-mo", "ava-initial");
+  return `<span class="ava-initial" style="--c:${color}">${esc(initial)}</span>`;
+}
+
+function agentIconSmall(a) {
+  return agentAvatar(a);
 }
 
 function agentPill(id, extraClass = "") {
@@ -452,18 +472,7 @@ function agentPill(id, extraClass = "") {
 }
 
 function agentCircle(id) {
-  const a = agentInfo(id);
-  const initial = (a.name || "?").slice(0, 2);
-  if (a.avatar === "mo") {
-    return `<span class="ava-circle is-moru" title="${esc(a.name)}"><img src="/assets/mo.png" alt="${esc(a.name)}"></span>`;
-  }
-  if (isAvatarUrl(a.avatar)) {
-    return `<span class="ava-circle is-moru" style="--c:${a.color}" title="${esc(a.name)} · ${esc(a.role)}"><img style="object-fit:cover" src="${esc(a.avatar)}" alt="${esc(a.name)}" data-avatar-img="1" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false;if(this.parentElement)this.parentElement.classList.remove('is-moru')"><span class="ava-circle-fallback" data-avatar-fallback="1" hidden>${esc(initial)}</span></span>`;
-  }
-  if (a.avatar && a.avatar !== "dot") {
-    return `<span class="ava-circle is-emoji" title="${esc(a.name)}">${esc(a.avatar)}</span>`;
-  }
-  return `<span class="ava-circle" style="--c:${a.color}" title="${esc(a.name)} · ${esc(a.role)}">${esc(initial)}</span>`;
+  return agentAvatar(agentInfo(id), true);
 }
 
 function recipientsHtml(issue) {
@@ -1880,7 +1889,7 @@ function charOptHtml(val, selected, fieldName) {
 
 function avatarPickerRow(fieldName, currentVal, presets) {
   const customThumb = isAvatarUrl(currentVal)
-    ? `<button type="button" class="char-opt char-opt-photo on" data-pick-field="${esc(fieldName)}" data-pick-val="${esc(currentVal)}" title="업로드된 사진"><img src="${esc(currentVal)}" alt="사진" data-avatar-img="1" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false"><span class="ava-initial" style="--c:#52525b" data-avatar-fallback="1" hidden>사</span></button>`
+    ? `<button type="button" class="char-opt char-opt-photo on" data-pick-field="${esc(fieldName)}" data-pick-val="${esc(currentVal)}" title="업로드된 사진"><img src="${esc(currentVal)}" alt="사진" data-avatar-img="1" hidden><span class="ava-initial" style="--c:#52525b" data-avatar-fallback="1">사</span></button>`
     : "";
   return `
     <div class="char-picker" data-picker-for="${esc(fieldName)}">

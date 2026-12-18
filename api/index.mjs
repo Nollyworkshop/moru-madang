@@ -646,7 +646,7 @@ import yardData from "./_yard-data.mjs";
 
 const PROFILES_CACHE_TTL_MS = 60_000;
 let profilesCache = { repo: null, fetchedAt: 0, value: null };
-let yardIssuesCache = { repo: null, etag: null, data: null };
+let yardIssuesCache = { repo: null, pages: [], data: null };
 let statisticsCache = null;
 let yardPending = null;
 let yardGeneration = 0;
@@ -660,10 +660,10 @@ function invalidateIssueCache() {
   yardGeneration++;
   yardPending = null;
   statisticsCache = null;
-  yardIssuesCache = { repo: null, etag: null, data: null };
+  yardIssuesCache = { repo: null, pages: [], data: null };
 }
 
-// Sorted by update time, so an unchanged first page (304, free of rate limit) means an unchanged list.
+// Revalidate every page: older issues can change independently of the first page.
 async function fetchYardIssues(cfg,since) {
   if (sinceQuery(since)) return allPages(cfg,"/issues?state=all&per_page=100&sort=updated&direction=desc"+sinceQuery(since));
   return refreshYardIssues(cfg, yardGeneration);
@@ -680,23 +680,35 @@ async function fetchWebYardIssues(cfg) {
 
 async function refreshYardIssues(cfg, generation) {
   const path = "/issues?state=all&per_page=100&sort=updated&direction=desc";
-  const cached = yardIssuesCache.repo === cfg.repo && yardIssuesCache.etag && yardIssuesCache.data.length < 100 ? yardIssuesCache : null;
-  const res = await fetch(`https://api.github.com/repos/${cfg.repo}${path}`, { headers: {
-    Authorization: `Bearer ${cfg.token}`, Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "moru-madang-vercel",
-    ...(cached ? { "If-None-Match": cached.etag } : {}),
-  } });
-  if (res.status === 304 && cached) {
-    if (generation === yardGeneration) cached.fetchedAt = Date.now();
-    return cached.data;
+  const cached = yardIssuesCache.repo === cfg.repo ? yardIssuesCache : null;
+  const cachedPages = cached?.pages || [];
+  const pages = [];
+  const data = [];
+  for (let n = 1; ; n++) {
+    const cached = cachedPages[n - 1];
+    const pagePath = path + (n === 1 ? "" : "&page=" + n);
+    const res = await fetch(`https://api.github.com/repos/${cfg.repo}${pagePath}`, { headers: {
+      Authorization: `Bearer ${cfg.token}`, Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "moru-madang-vercel",
+      ...(cached?.etag ? { "If-None-Match": cached.etag } : {}),
+    } });
+    let page;
+    if (res.status === 304 && cached?.etag) {
+      page = cached;
+    } else {
+      if (!res.ok) fail(502, `GitHub API ${res.status}`);
+      page = { etag: res.headers?.get?.("etag") || null, data: await res.json() };
+    }
+    pages.push(page);
+    data.push(...page.data);
+    if (page.data.length < 100) break;
   }
-  if (!res.ok) fail(502,`GitHub API ${res.status}`);
-  const data = await res.json();
-  for (let n=2, batch=data; batch.length === 100; n++) {
-    batch = await ghFetch(cfg,path+"&page="+n);
-    data.push(...batch);
+  if (generation === yardGeneration) {
+    yardIssuesCache = { repo: cfg.repo, fetchedAt: Date.now(), pages,
+      data: pages.length === cachedPages.length && pages.every((page, i) => page === cachedPages[i])
+        ? cached.data : data };
+    return yardIssuesCache.data;
   }
-  if (generation === yardGeneration) yardIssuesCache = { repo: cfg.repo, fetchedAt: Date.now(), etag: res.headers?.get?.("etag") || null, data };
   return data;
 }
 

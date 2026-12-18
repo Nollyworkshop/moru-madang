@@ -606,6 +606,55 @@ test("yard preserves historical assignment labels without roster", async (t) => 
   t.diagnostic(`Fixture body bytes: yard=${Buffer.byteLength(res.body)}, unchanged=${Buffer.byteLength(unchanged.body)}, list=${Buffer.byteLength(list.body)}; issue GETs=${issueReads}`);
 });
 
+test("yard revalidates every issue page and handles changed and removed pages", async t => {
+  const config = { MADANG_GITHUB_REPO: "test/pages", MADANG_GITHUB_TOKEN: "mock-token" };
+  for (const [key, value] of Object.entries(config)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  clearYardCaches();
+  t.after(clearYardCaches);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const issues = (start, length) => Array.from({ length }, (_, i) => ({
+    number: start + i, title: "Issue " + (start + i), status: "open", labels: [],
+  }));
+  let pages = [issues(1, 100), issues(101, 100), issues(201, 2)];
+  let tags = ['"a"', '"b"', '"c"'];
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    const u = new URL(url);
+    if (!u.pathname.endsWith("/issues")) return Response.json({}, { status: 404 });
+    const index = Number(u.searchParams.get("page") || 1) - 1;
+    const conditional = new Headers(opts.headers).get("if-none-match");
+    const status = conditional === tags[index] ? 304 : 200;
+    calls.push([index, conditional, status]);
+    return status === 304 ? new Response(null, { status }) :
+      Response.json(pages[index], { headers: { etag: tags[index] } });
+  });
+  const get = async () => {
+    const res = await call({ method: "GET", url: "/api/yard", headers: {
+      cookie: `madang_session=${signSession("owner", "unit-test-only")}`,
+    } });
+    assert.equal(res.statusCode, 200);
+    return JSON.parse(res.body).issues;
+  };
+  assert.equal((await get()).length, 202);
+  assert.deepEqual(calls.splice(0), [[0, null, 200], [1, null, 200], [2, null, 200]]);
+  now += 15_001;
+  assert.equal((await get()).length, 202);
+  assert.deepEqual(calls.splice(0), [[0, '"a"', 304], [1, '"b"', 304], [2, '"c"', 304]]);
+  pages[1] = issues(101, 99);
+  tags[1] = '"b2"';
+  now += 15_001;
+  assert.equal((await get()).length, 199);
+  assert.deepEqual(calls.splice(0), [[0, '"a"', 304], [1, '"b"', 200]]);
+});
+
 test("agents view: summarizeAgents derives presence from existing yard data only", async () => {
   const fs = await import("node:fs");
   const src = fs.readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");

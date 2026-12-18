@@ -104,9 +104,16 @@ test("web UI applies initial fallback on uploaded avatar failure across all surf
     },
   };
   const app = runInNewContext(
-    `${source}\nstate.yard = fixture; ({ agentIconSmall, agentCircle, agentInfo, renderBrand, avatarPickerRow, revealBrokenAvatar })`,
+    `${source}\nstate.yard = fixture; ({ agentIconSmall, agentCircle, agentInfo, renderBrand, avatarPickerRow, revealBrokenAvatar, revealLoadedAvatar })`,
     context,
   );
+
+  for (const avatar of [undefined, "", "dot", "🐱", "invalid"]) {
+    const agent = { id: "muse", name: "뮤즈", color: "#7c3aed", avatar };
+    assert.match(app.agentIconSmall(agent), /--c:#7c3aed">뮤<\/span>/);
+  }
+  assert.match(app.agentCircle("unknown"), /--c:#71717a"[^>]*>u<\/span>/);
+  assert.match(app.agentIconSmall({ name: "모루", avatar: "mo", color: "#71717a" }), /data-avatar-fallback="1"[^>]*>모</);
 
   const smallHtml = app.agentIconSmall(app.agentInfo("muse"));
   assert.match(smallHtml, /data-avatar-img="1"/);
@@ -133,6 +140,15 @@ test("web UI applies initial fallback on uploaded avatar failure across all surf
   assert.equal(img.hidden, true);
   assert.equal(fallback.hidden, false);
   assert.equal(classes.has("is-moru"), false);
+  assert.match(smallHtml, /data-avatar-img="1" hidden>/);
+  assert.doesNotMatch(smallHtml, /data-avatar-fallback="1" hidden/);
+  circle.classList.add = c => classes.add(c);
+  img.complete = true;
+  img.naturalWidth = 16;
+  app.revealLoadedAvatar(img);
+  assert.equal(img.hidden, false);
+  assert.equal(fallback.hidden, true);
+  assert.equal(classes.has("is-moru"), true);
 });
 
 test("web UI hides metadata HTML comments and madang JSON blocks in drawer body and comments while preserving code spans", async () => {
