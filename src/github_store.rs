@@ -398,8 +398,7 @@ impl Store for GitHubIssueStore {
             });
         }
         if matches!(status, Status::Closed | Status::Cancelled) {
-            let action = if status == Status::Closed { "거둘" } else { "치울" };
-            require_closer(&issue, actor, action)?;
+            require_closer(&issue, actor, status)?;
         }
         if status == Status::InProgress {
             if let Some(a) = actor {

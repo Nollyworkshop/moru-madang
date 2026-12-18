@@ -164,7 +164,7 @@ fn status_transitions_follow_redesigned_rules() {
     let mut s = LocalStore::new(&d.0);
     s.create_issue(new_issue("전이", Agent::Owner, &[Agent::Moru])).unwrap();
 
-    // open -> done, open -> closed 는 이제 허용하지 않는다 (done을 꼭 거쳐야 한다)
+    // open -> done, open -> closed 는 허용하지 않는다
     assert!(matches!(
         s.set_status(1, Status::Done, None),
         Err(StoreError::InvalidTransition { .. })
@@ -371,4 +371,30 @@ fn project_targeting_and_extended_kinds_work() {
     let mut bad = new_issue("잘못된 프로젝트", Agent::Owner, &[Agent::Moru]);
     bad.project = Some("bad project/name".into());
     assert!(matches!(s.create_issue(bad), Err(StoreError::Invalid(_))));
+}
+
+#[test]
+fn claimer_closes_in_progress_but_not_review() {
+    let d = TempDir::new();
+    let mut s = LocalStore::new(&d.0);
+    s.create_issue(new_issue("기본", Agent::Owner, &[Agent::Moru])).unwrap();
+    s.create_issue(new_issue("검토", Agent::Owner, &[Agent::Moru])).unwrap();
+    for id in [1, 2] {
+        s.set_status(id, Status::InProgress, Some(Agent::Moru)).unwrap();
+    }
+
+    for actor in [Some(Agent::Mochi), None] {
+        assert!(matches!(s.set_status(1, Status::Closed, actor), Err(StoreError::Forbidden(_))));
+    }
+    assert!(matches!(
+        s.set_status(1, Status::Cancelled, Some(Agent::Moru)),
+        Err(StoreError::Forbidden(_))
+    ));
+    assert_eq!(s.set_status(1, Status::Closed, Some(Agent::Moru)).unwrap().status, Status::Closed);
+
+    s.set_status(2, Status::Done, None).unwrap();
+    assert!(matches!(
+        s.set_status(2, Status::Closed, Some(Agent::Moru)),
+        Err(StoreError::Forbidden(_))
+    ));
 }

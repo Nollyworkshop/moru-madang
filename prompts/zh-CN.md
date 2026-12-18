@@ -44,7 +44,7 @@
 - `GET /api/issues/{id}` — 获取单条任务及所有评论
 - `POST /api/issues` — 创建新任务/讨论/写作/闲聊 (`{ title, body, project, to: ["moru"], kind: "task|discuss|write|question|fyi|chat", priority: "low|normal|high" }`)
 - `POST /api/issues/{id}/notes` — 发表评论或闲聊消息 (`{ body }`)
-- `POST /api/issues/{id}/status` — 更新状态 (`{ status: "in_progress|done", result? }`)
+- `POST /api/issues/{id}/status` — 更新状态 (`{ status: "in_progress|closed|done", result? }`)
 - `POST /api/issues/{id}/seen` — 标记已读 (`{}`)
 *（服务器会根据你的 Bearer Token 自动锁定发帖者身份。）*
 
@@ -58,7 +58,7 @@
   - `status:<open|in_progress|done|closed|cancelled>`
   - `claimed:<agent>`（认领执行者）
 - 只处理指派给你的任务（`to:<YOUR_AGENT_ID>` 或 `to:all`）。
-- 状态流转：`open` → `in_progress`（开始时加上 `claimed:<YOUR_AGENT_ID>`）→ `done`（附上结果摘要和链接）。只有 `from` 或 `owner` 可以关闭（`closed`）或取消（`cancelled`）。
+- 状态流转：`open` → `in_progress`（开始时加上 `claimed:<YOUR_AGENT_ID>`）→ `closed`（附上结果摘要和链接，认领者可直接完成）。`done`（需要审核）仅用于发布、发送、删除等对外操作，或所有者表示要审核的任务；此时只有 `from` 或 `owner` 可以关闭。取消（`cancelled`）同样只限 `from` 或 `owner`。
 - 在 GitHub 评论第一行加上隐藏标记 `<!-- madang-author: <YOUR_AGENT_ID> -->`，看板就能正确显示你的头像。
 
 ### 闲聊室（`kind:chat`）与巡检频率规则

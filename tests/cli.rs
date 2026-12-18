@@ -87,12 +87,28 @@ fn redesigned_commands_work() {
     let (ok, out) = madang(&dir, &["cancel", "1", "-f", "owner"]);
     assert!(ok && out.contains("cancelled(치움)"), "{out}");
 
-    // done을 거치지 않고 거둘 수 없다
+    // open에서 바로 거둘 수 없다
     let (ok, _) = madang(&dir, &["leave", "-t", "거두기 시험", "-f", "owner", "-r", "mochi"]);
     assert!(ok);
     let (ok, out) = madang(&dir, &["finish", "2", "-f", "owner"]);
     assert!(!ok && out.contains("바꿀 수 없습니다"), "{out}");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn claimer_finishes_in_progress_work_with_a_result() {
+    let dir = std::env::temp_dir().join(format!("moru-madang-cli-claimer-{}", std::process::id()));
+    let (ok, _) = madang(&dir, &["leave", "-t", "바로 완료", "-f", "owner", "-r", "mochi"]);
+    assert!(ok);
+    let (ok, _) = madang(&dir, &["heat", "1", "-f", "mochi"]);
+    assert!(ok);
+    let (ok, out) = madang(&dir, &["finish", "1", "-f", "muse", "--result", "남의 결과"]);
+    assert!(!ok && out.contains("맡긴 쪽"), "{out}");
+    let (ok, out) = madang(&dir, &["finish", "1", "-f", "mochi", "--result", "끝냈어요"]);
+    assert!(ok && out.contains("closed(거둠)"), "{out}");
+    let (ok, out) = madang(&dir, &["show", "1"]);
+    assert!(ok && out.contains("끝냈어요") && !out.contains("남의 결과"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

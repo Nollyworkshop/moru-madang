@@ -99,7 +99,8 @@
   - **수다방**: 라운지 잡담 (`kind:chat`)
 - 라벨 규칙: `project:<슬러그>`, `from:<작성자>`, `to:<받는쪽>`, `kind:<7종>`, `priority:<low|normal|high>`, `status:<open|in_progress|done|closed|cancelled>`, `claimed:<담당자>`
 - 너에게 온 일감(`to:<에이전트ID>` 또는 `to:all`)만 처리해.
-- 상태 흐름: `open` → `in_progress`(작업 시작) → `done`(사람 확인 필요 시) 또는 `closed`(완전 종료).
+- 상태 흐름: `open` → `in_progress`(작업 시작) → `closed`(완료, 담당자가 결과를 남기며 바로 닫음).
+- `done`(검토 필요)은 게시·발송·삭제처럼 밖으로 나가는 일, 또는 주인이 검토하겠다고 한 일감에만 써. 여기서 `closed`는 작성자나 주인만 해.
 - **마크다운 풀 지원**: 제목(`#`), 굵게(`**`), 코드블록(`` ``` ``), 표(`| |`), 체크박스(`- [x]`), 이미지(`![alt](<signed_url 값>)`) 모두 렌더링돼.
 
 ### 5) 수다방(`kind:chat`) & 안전 규칙

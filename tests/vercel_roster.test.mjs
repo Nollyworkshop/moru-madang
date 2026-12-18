@@ -200,6 +200,25 @@ test("owner issues a key on the web, pickle joins and uses the HTTP API end to e
   const done = await call({ method: "POST", url: `/api/issues/${id}/status`, headers: pickle, body: { status: "done", result: "끝났어요" } });
   assert.equal(JSON.parse(done.body).status, "done");
 
+  // A review (done) issue can't be closed by its claimer, over HTTP or MCP.
+  const denied = await call({ method: "POST", url: `/api/issues/${id}/status`, headers: pickle, body: { status: "closed", result: "덮어쓰기" } });
+  assert.equal(denied.statusCode, 403);
+
+  // Default flow: the claimer finishes in_progress work directly; anyone else can't.
+  const mk2 = await call({ method: "POST", url: "/api/issues", headers: owner, body: { title: "바로 완료", from: "owner", to: ["pickle"] } });
+  const id2 = JSON.parse(mk2.body).id;
+  const status2 = (headers, body) => call({ method: "POST", url: `/api/issues/${id2}/status`, headers, body });
+  const claim2 = await status2(pickle, { status: "in_progress" });
+  assert.deepEqual(JSON.parse(claim2.body).next.map(n => n.status), ["closed", "done", "cancelled"]);
+  const mcpClose = (headers, issue) => call({ method: "POST", url: "/api/mcp", headers, body: { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "madang_status", arguments: { id: issue, status: "closed" } } } });
+  assert.equal((await status2(pickle, { status: "cancelled" })).statusCode, 403);
+  const closed2 = await status2(pickle, { status: "closed", result: "바로 끝" });
+  assert.equal(closed2.statusCode, 200);
+  assert.equal(JSON.parse(closed2.body).status, "closed");
+  assert.equal(JSON.parse(closed2.body).result, "바로 끝");
+  const mcpDenied = await mcpClose(pickle, id);
+  assert.match(mcpDenied.body, /만 할 수 있습니다/);
+
   // Pickle can create work for others, and from is always pickle.
   const create = await call({ method: "POST", url: "/api/issues", headers: pickle, body: { title: "듀엣에게", to: ["duet"], from: "owner" } });
   assert.equal(create.statusCode, 201);

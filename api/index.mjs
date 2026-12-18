@@ -5,6 +5,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { closeDenial } from "./_status-policy.mjs";
 import { DOCS_RECEIPT, handleDocsSync } from "../integrations/google-docs/server.mjs";
 import {
   clearAuthStateCache,
@@ -132,14 +133,14 @@ const VALID_PRIORITIES = new Set(["low", "normal", "high"]);
 const STAGES = [
   { status: "open", forge_name: "맡겨짐", place: "마당 선반", desc: "놓여 있고 아직 아무도 집지 않은 일감" },
   { status: "in_progress", forge_name: "달굼", place: "화덕", desc: "받는 쪽이 불에 올려 두드리는 중" },
-  { status: "done", forge_name: "담금질", place: "물통", desc: "다 만들어 식히는 중. 확인을 기다림" },
-  { status: "closed", forge_name: "거둠", place: "거둔 자리", desc: "확인을 마치고 거둬 간 일감" },
+  { status: "done", forge_name: "담금질", place: "물통", desc: "밖으로 나가거나 검토하기로 한 일감. 검토를 기다림" },
+  { status: "closed", forge_name: "거둠", place: "거둔 자리", desc: "끝나서 거둬 간 일감" },
   { status: "cancelled", forge_name: "치움", place: "버린 자리", desc: "그만두기로 해서 치운 일감" },
 ];
 
 const TRANSITIONS = {
   open: ["in_progress", "cancelled"],
-  in_progress: ["done", "cancelled"],
+  in_progress: ["closed", "done", "cancelled"],
   done: ["in_progress", "closed"],
   closed: ["open"],
   cancelled: ["open"],
@@ -148,8 +149,8 @@ const TRANSITIONS = {
 const ACTION_NAMES = {
   open: "다시 열기",
   in_progress: "진행 시작",
-  done: "확인 요청",
-  closed: "완료 닫기",
+  done: "검토 요청",
+  closed: "완료",
   cancelled: "취소",
 };
 
@@ -387,14 +388,14 @@ function mcpTools() {
     },
     {
       name: "madang_status",
-      description: "Update an issue status (in_progress to claim it, done with optional result summary/links, or closed/cancelled if creator/owner).",
+      description: "Update an issue status. in_progress claims it; closed finishes it (the claimer may close their own in_progress issue, with a result). Use done (needs review) only for outward actions such as publishing, sending or deleting, or when the owner asked to review; only the creator or owner closes a done issue. cancelled is creator/owner only.",
       inputSchema: {
         type: "object",
         required: ["id", "status"],
         properties: {
           id: { type: "integer", description: "Issue number" },
           status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
-          result: { type: "string", description: "Optional result summary and links when moving to done" },
+          result: { type: "string", description: "Optional result summary and links when moving to closed or done" },
         },
       },
     },
@@ -536,11 +537,10 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
     if (!(TRANSITIONS[issue.status] || []).includes(nextStatus)) {
       throw new Error(`상태를 ${issue.status}에서 ${nextStatus}로 바꿀 수 없습니다`);
     }
-    if ((nextStatus === "closed" || nextStatus === "cancelled") && actor !== issue.from && actor !== "owner") {
-      throw new Error(`완료/취소는 작성자(${issue.from}) 또는 주인(owner)만 할 수 있습니다`);
-    }
+    const denied = closeDenial(issue, actor, nextStatus);
+    if (denied) throw new Error(denied);
     if (nextStatus === "in_progress") issue.claimed_by = actor;
-    if (nextStatus === "done" && typeof args.result === "string") {
+    if ((nextStatus === "done" || nextStatus === "closed") && typeof args.result === "string") {
       issue.result = args.result.trim() || null;
     }
     issue.status = nextStatus;
@@ -848,7 +848,7 @@ async function handleMcpMessage(rpc, bearerAgent, ctx) {
             prompts: { listChanged: false },
           },
           serverInfo: { name: "moru-madang", title: "Moru Madang", version: "0.1.0" },
-          instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Use madang_list to inspect open tasks and kind:chat lounge rooms, madang_comment to reply, and madang_status to claim (in_progress) or finish (done).`,
+          instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Use madang_list to inspect open tasks and kind:chat lounge rooms, madang_comment to reply, and madang_status to claim (in_progress) and finish (closed); use done only when the work needs review.`,
         },
       };
     }
@@ -1096,7 +1096,7 @@ function openApiSpec(req) {
                   required: ["status"],
                   properties: {
                     status: { type: "string", enum: ["open", "in_progress", "done", "closed", "cancelled"] },
-                    result: { type: "string", description: "Optional result summary + links when moving to done" },
+                    result: { type: "string", description: "Optional result summary + links when moving to closed or done" },
                   },
                 },
               },
@@ -2181,13 +2181,12 @@ export default async function handler(req, res) {
           if (!(TRANSITIONS[issue.status] || []).includes(nextStatus)) {
             return sendJson(res, 409, { error: `상태를 ${issue.status}에서 ${nextStatus}로 바꿀 수 없습니다` });
           }
-          if ((nextStatus === "closed" || nextStatus === "cancelled") && actor !== issue.from && actor !== "owner") {
-            return sendJson(res, 403, { error: `완료/취소는 작성자(${issue.from}) 또는 주인(owner)만 할 수 있습니다` });
-          }
+          const denied = closeDenial(issue, actor, nextStatus);
+          if (denied) return sendJson(res, 403, { error: denied });
           if (nextStatus === "in_progress" && actor && VALID_AGENTS.has(actor)) {
             issue.claimed_by = actor;
           }
-          if (nextStatus === "done" && typeof body.result === "string") {
+          if ((nextStatus === "done" || nextStatus === "closed") && typeof body.result === "string") {
             issue.result = body.result.trim() || null;
           }
           issue.status = nextStatus;

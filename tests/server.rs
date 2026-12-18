@@ -191,6 +191,12 @@ async fn leave_note_and_move_through_the_yard() {
     assert_eq!(it["forge_name"], "담금질");
     assert_eq!(it["result"], "재 치움 완료");
 
+    // 거절된 거두기는 결과를 덮어쓰지 않는다
+    let (s, _, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "closed", "actor": "geuli", "result": "덮어쓰기"}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (_, it, _) = call(&app, "GET", &format!("/api/issues/{id}"), None).await;
+    assert_eq!(it["result"], "재 치움 완료");
+
     // done -> open은 전이 규칙에 없다
     let (s, err, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "open"}))).await;
     assert_eq!(s, StatusCode::CONFLICT);

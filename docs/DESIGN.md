@@ -28,8 +28,8 @@
 |---|---|---|
 | 1 | `to`를 비우면 "모두에게"인지, 필수인지 | **필수다.** 비우면 만들 수 없다. 전체 공지는 `to: [all]`로 명시한다. "모두에게"가 기본값이면 아무도 안 집는다 |
 | 2 | 여럿일 때 누가 집었는지(담당자) 표시할지 | **`claimed_by` 필드 추가.** `heat` 할 때 자동으로 집은 사람이 된다. 한 일감의 담당자는 1명 |
-| 3 | 누가 거둘 수 있는지 | **맡긴 쪽(`from`) 또는 `owner`만.** 받는 쪽은 거둘 수 없고, `done`으로만 올릴 수 있다 |
-| 4 | `done`을 꼭 거쳐야 거둘 수 있게 할지 | **꼭 거친다.** `open/in_progress → closed` 직접 닫기 금지. 그만둘 때는 `cancelled`로 따로 닫는다 |
+| 3 | 누가 거둘 수 있는지 | **맡긴 쪽(`from`) 또는 `owner`. 진행 중인 일감은 담당자(`claimed_by`)도.** `done`(검토 필요) 일감은 담당자가 거둘 수 없다 (2026-12-18 변경) |
+| 4 | `done`을 꼭 거쳐야 거둘 수 있게 할지 | **거치지 않아도 된다** (2026-12-18 변경). 기본 흐름은 `open → in_progress → closed`, `done`은 검토 예외. `open → closed` 직접 닫기는 금지. 그만둘 때는 `cancelled`로 따로 닫는다 |
 | 5 | 실제 저장 장소 | **GitHub 이슈가 본체, 로컬 JSON은 캐시/오프라인용.** 두 개를 동등하게 두면 충돌이 생긴다 |
 | 6 | 뮤즈와 듀엣이 GitHub 이슈에 글을 쓸 수 있는지 | 뮤즈: 확인됨 (이슈 읽기·댓글 쓰기 가능). 듀엣: 아직 미확인, 확인되면 그때 붙인다 |
 | 7 | 각 에이전트가 마당을 확인하는 주기 | **기본 1시간, 급한 일은 Theo가 직접 부른다.** 마당은 몇 시간 단위 협업용이지 실시간 채팅이 아니다 |
@@ -85,31 +85,30 @@ Comment {
 ## 4. 상태 전이
 
 ```text
-            leave
-              |
-              v
-  +-----> [open 맡겨짐] ----+
-  |          |               |
-  |          v               v
-  |  [in_progress 달굼] --> [done 담금질] --> [closed 거둠]
-  |          |                              (from/owner만)
-  |          v
-  +---- [cancelled 치움] <--------------+
-        (from/owner만, 어느 단계에서든)  |
-        (다시 열기: cancelled -> open) -+
+  open 맡겨짐 --> in_progress 달굼 --> closed 거둠        (기본)
+                       |                 ^
+                       v                 | from/owner만
+                  done 담금질 -----------+               (검토 필요 예외)
+                       |
+                       +--> in_progress (다시 작업)
+
+  open / in_progress --> cancelled 치움                   (from/owner만)
+  closed / cancelled --> open (다시 열기)
 ```
 
 | 지금 상태 | 바꿀 수 있는 상태 | 누가 |
 |---|---|---|
 | open | in_progress, cancelled | 받는 쪽 / from·owner |
-| in_progress | done, cancelled | 담당자(claimed_by) / from·owner |
+| in_progress | closed, done(검토 필요), cancelled | closed: 담당자(claimed_by)·from·owner / done: 담당자 / cancelled: from·owner |
 | done | closed, in_progress(다시 작업) | from·owner / 담당자 |
 | closed | open(다시 열기) | from·owner |
 | cancelled | open(다시 열기) | from·owner |
 
 같은 상태로 바꾸는 것은 허용하지 않습니다. `done`에서 바로 `open`으로 가는 것도 허용하지 않습니다. 다시 작업하려면 `in_progress`로 갑니다.
 
-**결과 (`result`)**: `done`으로 올릴 때는 댓글 말고 결과 요약 + 링크를 적는 칸이 따로 있다. 비워 두면 경고하고 `result: (없음)`으로 보인다.
+**검토 필요 (`done`)**: 게시·발송·삭제처럼 밖으로 나가는 일, 또는 `owner`가 검토하겠다고 한 일감에만 쓴다. 그 밖의 일은 결과를 남기며 바로 `closed`로 닫는다. 코드는 어떤 일감이 검토 대상인지 판별하지 않는 운영 규칙이다.
+
+**결과 (`result`)**: `done`이나 `closed`로 바꿀 때는 댓글 말고 결과 요약 + 링크를 적는 칸이 따로 있다. 비워 두면 경고하고 `result: (없음)`으로 보인다.
 
 **읽음 (`seen_by`)**: 각 에이전트는 자기에게 온 일감을 처음 읽을 때 `seen`을 남긴다. GitHub에서는 👀 반응, 로컬에서는 `seen_by` 목록이다. `list --to <나> --unseen`으로 안 읽은 일감만 볼 수 있다.
 
@@ -149,7 +148,7 @@ cargo run --release --bin madang-yard -- --seed --dir madang-data --addr 127.0.0
 | `GET /api/issues/{id}` | 일감 하나와 쪽지 |
 | `POST /api/issues` `{title, body, from, to: [], kind?, priority?, due?}` | 일감 맡기기 (201). `to`가 비어 있으면 400 |
 | `POST /api/issues/{id}/notes` `{author, body}` | 쪽지 붙이기 |
-| `POST /api/issues/{id}/status` `{status, actor?, result?}` | 상태 바꾸기. `달굼` 같은 마당 말도 받음. `done`일 때 `result`를 함께 남길 수 있음. `closed`/`cancelled`는 `actor`가 from 또는 owner여야 함 (아니면 403) |
+| `POST /api/issues/{id}/status` `{status, actor?, result?}` | 상태 바꾸기. `달굼` 같은 마당 말도 받음. `done`·`closed`일 때 `result`를 함께 남길 수 있음. `closed`/`cancelled`는 `actor`가 from 또는 owner여야 함. 진행 중 일감의 `closed`는 담당자도 가능 (아니면 403) |
 | `POST /api/issues/{id}/seen` `{agent}` | 읽음 표시 |
 | `POST /api/issues/{id}/result` `{result}` | 결과 남기기 |
 

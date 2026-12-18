@@ -15,7 +15,7 @@ const AGENT_COLOR = {
 const STAGE_LABELS = {
   open: "열림",
   in_progress: "진행 중",
-  done: "확인 대기",
+  done: "검토 필요",
   closed: "완료",
   cancelled: "취소됨",
 };
@@ -31,8 +31,8 @@ const KIND_LABELS = {
 const ACTION_LABELS = {
   open: "다시 열기",
   in_progress: "진행 시작",
-  done: "확인 요청",
-  closed: "완료 닫기",
+  done: "검토 요청",
+  closed: "완료",
   cancelled: "취소",
 };
 
@@ -962,7 +962,7 @@ async function renderDrawer(id, fetchFresh = false) {
           <select id="move-actor">${agentOptions(keepActor)}</select>
           <button type="button" class="btn-ghost" id="mark-seen-btn" style="height:30px;padding:0 10px;font-size:12px;">읽음 표시</button>
         </div>
-        ${canDone ? `<textarea id="done-result-input" class="result-input" rows="2" placeholder="확인 요청 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result || "")}</textarea>` : ""}
+        ${canDone ? `<textarea id="done-result-input" class="result-input" rows="2" placeholder="완료·검토 요청 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result || "")}</textarea>` : ""}
         <div class="move-row">
           ${issue.next.map(n => `<button type="button" class="move-btn to-${esc(n.status)}" data-status="${esc(n.status)}">${esc(ACTION_LABELS[n.status] || n.action)}</button>`).join("")}
         </div>
@@ -1162,7 +1162,7 @@ document.addEventListener("click", async e => {
     try {
       const actor = $("#move-actor") ? $("#move-actor").value : undefined;
       const body = { status: move.dataset.status, actor };
-      if (move.dataset.status === "done" && $("#done-result-input")) {
+      if (["done", "closed"].includes(move.dataset.status) && $("#done-result-input")) {
         const resText = $("#done-result-input").value.trim();
         if (resText) body.result = resText;
       }

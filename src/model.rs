@@ -4,8 +4,10 @@
 //! 재설계(2026-12-11) 결정 사항:
 //! - 받는 쪽(`to`)은 필수. 비우면 만들 수 없고, 모두에게는 `all`을 쓴다.
 //! - 담당자는 `claimed_by` 한 명. `heat` 할 때 정해진다.
-//! - 거두기(`closed`)와 취소(`cancelled`)는 맡긴 쪽(`from`) 또는 `owner`만 할 수 있다.
-//! - 닫으려면 `done`(담금질)을 꼭 거쳐야 한다. 그만둘 때는 `cancelled`로 따로 닫는다.
+//! - 거두기(`closed`)와 취소(`cancelled`)는 맡긴 쪽(`from`) 또는 `owner`가 한다.
+//!   진행 중(`in_progress`)인 일감은 담당자(`claimed_by`)도 바로 거둘 수 있다.
+//! - `done`(담금질, 검토 필요)은 게시·발송·삭제처럼 밖으로 나가는 일이나 검토하기로 한
+//!   일감에만 쓴다. 여기서 거두는 것은 맡긴 쪽 또는 `owner`다.
 //! - 저장소의 본체는 GitHub 이슈이고, 로컬 JSON은 캐시/오프라인용이다.
 
 use serde::{Deserialize, Serialize};
@@ -350,8 +352,8 @@ impl Status {
     ///
     /// - open: 맡겨짐 (마당에 일감이 놓임)
     /// - in_progress: 달굼 (받는 쪽이 불에 올려 작업 중)
-    /// - done: 담금질 (만들어 식히는 중, 확인을 기다림)
-    /// - closed: 거둠 (확인을 마치고 마당에서 거둬 감)
+    /// - done: 담금질 (검토 필요. 밖으로 나가거나 검토하기로 한 일감)
+    /// - closed: 거둠 (끝나서 마당에서 거둬 감)
     /// - cancelled: 치움 (그만두기로 해서 마당에서 치움)
     pub fn forge_name(self) -> &'static str {
         match self {
@@ -382,13 +384,13 @@ impl Status {
     ///
     /// ```text
     /// open        -> in_progress, cancelled
-    /// in_progress -> done, cancelled
+    /// in_progress -> done, closed, cancelled
     /// done        -> in_progress, closed
     /// closed      -> open   (다시 열기)
     /// cancelled   -> open   (다시 열기)
     /// ```
     ///
-    /// `done`을 거치지 않고 닫을 수 없다. 그만둘 때는 `cancelled`로 따로 닫는다.
+    /// `open`에서는 바로 닫을 수 없다. 그만둘 때는 `cancelled`로 따로 닫는다.
     pub fn can_transition_to(self, next: Status) -> bool {
         use Status::*;
         matches!(
@@ -396,6 +398,7 @@ impl Status {
             (Open, InProgress)
                 | (Open, Cancelled)
                 | (InProgress, Done)
+                | (InProgress, Closed)
                 | (InProgress, Cancelled)
                 | (Done, InProgress)
                 | (Done, Closed)

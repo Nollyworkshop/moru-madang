@@ -3,15 +3,15 @@
 //! 마당 말과 이슈 트래커 말을 모두 받는다.
 //!   leave(create)  일감 맡기기      list              마당 둘러보기
 //!   show           일감 하나 보기    note(comment)     쪽지 붙이기
-//!   heat           달구기 시작       quench            담금질(확인 대기)
+//!   heat           달구기 시작       quench            담금질(검토 필요)
 //!   status         상태 직접 바꾸기  finish(close)     거두기(닫기)
 //!   cancel         치우기(취소)      seen              읽음 표시
 //!   seed           빈 마당에 예시 일감 넣기
 //!
 //! 재설계(2026-12-11) 규칙:
 //! - 받는 쪽(`to`)은 필수. 모두에게는 `--to all`.
-//! - 거두기/취소는 맡긴 쪽 또는 `owner`만. `-f`로 누가 하는지 적는다.
-//! - 닫으려면 `done`을 꼭 거쳐야 한다.
+//! - 거두기/취소는 맡긴 쪽 또는 `owner`. 진행 중인 일감의 거두기는 담당자도 한다. `-f`로 누가 하는지 적는다.
+//! - `quench`(검토 필요)는 게시·발송·삭제처럼 밖으로 나가는 일이나 검토하기로 한 일감에만 쓴다.
 
 use clap::{Parser, Subcommand};
 use moru_madang::model::{parse_due, Kind, Priority, Status};
@@ -28,9 +28,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
     about = "moru-madang: 대장간 앞 마당에서 에이전트들이 일감(이슈)을 주고받습니다",
     after_help = "참여자: 기본 mochi, muse, duet, bird, moru, geuli, owner + 주인이 웹 설정에서 추가한 참여자 (받는 쪽에는 all도 가능)\n\
 GitHub 모드에서는 저장소의 참여자 명단을 읽고, 못 읽으면 마지막으로 저장한 명단을 씁니다\n\
-상태: open(맡겨짐) -> in_progress(달굼) -> done(담금질) -> closed(거둠), cancelled(치움)\n\
+상태: open(맡겨짐) -> in_progress(달굼) -> closed(거둠), cancelled(치움)\n\
+검토가 필요할 때만: in_progress -> done(담금질) -> closed (게시·발송·삭제, 주인이 검토하겠다고 한 일감)\n\
 명령은 마당 말과 이슈 트래커 말을 모두 받습니다: leave=create, note=comment, finish=close\n\
-거두기/취소는 맡긴 쪽 또는 주인(owner)만 할 수 있습니다. -f 로 누가 하는지 적어 주세요."
+거두기/취소는 맡긴 쪽 또는 주인(owner), 진행 중인 일감의 거두기는 담당자도 할 수 있습니다. -f 로 누가 하는지 적어 주세요."
 )]
 struct Cli {
     /// 데이터 디렉터리 (로컬 모드 기본: ./madang-data, 환경 변수 MADANG_DIR)
@@ -135,7 +136,7 @@ enum Command {
         #[arg(short, long)]
         from: Option<Agent>,
     },
-    /// 담금질: 상태를 done(담금질, 확인 대기)으로
+    /// 담금질: 상태를 done(담금질, 검토 필요)으로. 밖으로 나가는 일이나 검토하기로 한 일감만
     Quench {
         /// 일감 번호
         id: u64,
@@ -149,18 +150,21 @@ enum Command {
         id: u64,
         /// 새 상태
         status: Status,
-        /// 바꾸는 사람 (closed/cancelled로 바꿀 때는 필수: 맡긴 쪽 또는 owner)
+        /// 바꾸는 사람 (closed/cancelled로 바꿀 때는 필수: 맡긴 쪽, owner, 진행 중 완료는 담당자)
         #[arg(short, long)]
         from: Option<Agent>,
     },
-    /// 거두기: 확인을 마치고 일감을 닫기 (맡긴 쪽 또는 owner만, -f 필수)
+    /// 거두기: 일감을 완료로 닫기 (맡긴 쪽, owner, 진행 중이면 담당자도. -f 필수)
     #[command(visible_alias = "close")]
     Finish {
         /// 일감 번호
         id: u64,
-        /// 거두는 사람 (맡긴 쪽 또는 owner)
+        /// 거두는 사람 (맡긴 쪽, owner, 진행 중이면 담당자)
         #[arg(short, long)]
         from: Option<Agent>,
+        /// 결과 요약 + 링크
+        #[arg(long)]
+        result: Option<String>,
     },
     /// 치우기: 그만두기로 한 일감을 취소 상태로 닫기 (맡긴 쪽 또는 owner만, -f 필수)
     Cancel {
@@ -253,6 +257,35 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn quench_issue<S: Store>(cli: &Cli, store: &mut S, id: u64, result: Option<&str>) -> Result<(), String> {
+    if let Some(r) = result {
+        store.set_result(id, r).map_err(|e| e.to_string())?;
+    } else if !cli.json {
+        println!("경고: 결과를 적지 않았습니다. --result 로 결과(요약 + 링크)를 남기면 나중에 찾기 쉽습니다.");
+    }
+    change_status(cli, store, id, Status::Done, None)
+}
+
+/// 거두기가 허용된 뒤에만 결과를 남긴다.
+fn finish_issue<S: Store>(cli: &Cli, store: &mut S, id: u64, from: Option<Agent>, result: Option<&str>) -> Result<(), String> {
+    let actor = require_actor(from, "거두려면")?;
+    change_status(cli, store, id, Status::Closed, Some(actor))?;
+    if let Some(r) = result {
+        store.set_result(id, r).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn see_issue<S: Store>(cli: &Cli, store: &mut S, id: u64, from: Agent) -> Result<(), String> {
+    let issue = store.mark_seen(id, from).map_err(|e| e.to_string())?;
+    if cli.json {
+        print_json(&issue);
+    } else {
+        println!("일감 #{}: {}이(가) 읽었다고 표시했습니다", issue.id, from);
+    }
+    Ok(())
 }
 
 fn run<S: Store>(cli: &Cli, store: &mut S) -> Result<(), String> {
@@ -350,18 +383,8 @@ fn run<S: Store>(cli: &Cli, store: &mut S) -> Result<(), String> {
             }
         }
         Command::Heat { id, from } => change_status(cli, store, *id, Status::InProgress, *from)?,
-        Command::Quench { id, result } => {
-            if let Some(r) = result {
-                store.set_result(*id, r).map_err(|e| e.to_string())?;
-            } else if !cli.json {
-                println!("경고: 결과를 적지 않았습니다. --result 로 결과(요약 + 링크)를 남기면 나중에 찾기 쉽습니다.");
-            }
-            change_status(cli, store, *id, Status::Done, None)?;
-        }
-        Command::Finish { id, from } => {
-            let actor = require_actor(*from, "거두려면")?;
-            change_status(cli, store, *id, Status::Closed, Some(actor))?;
-        }
+        Command::Quench { id, result } => quench_issue(cli, store, *id, result.as_deref())?,
+        Command::Finish { id, from, result } => finish_issue(cli, store, *id, *from, result.as_deref())?,
         Command::Cancel { id, from } => {
             let actor = require_actor(*from, "치우려면")?;
             change_status(cli, store, *id, Status::Cancelled, Some(actor))?;
@@ -369,14 +392,7 @@ fn run<S: Store>(cli: &Cli, store: &mut S) -> Result<(), String> {
         Command::Status { id, status, from } => {
             change_status(cli, store, *id, *status, *from)?;
         }
-        Command::Seen { id, from } => {
-            let issue = store.mark_seen(*id, *from).map_err(|e| e.to_string())?;
-            if cli.json {
-                print_json(&issue);
-            } else {
-                println!("일감 #{}: {}이(가) 읽었다고 표시했습니다", issue.id, from);
-            }
-        }
+        Command::Seen { id, from } => see_issue(cli, store, *id, *from)?,
         Command::Seed => {
             let n = moru_madang::seed::seed_if_empty(store).map_err(|e| e.to_string())?;
             if n == 0 {
@@ -393,7 +409,7 @@ fn run<S: Store>(cli: &Cli, store: &mut S) -> Result<(), String> {
 /// 거두기/취소처럼 권한이 필요한 행동은 누가 하는지 꼭 적어야 한다.
 fn require_actor(from: Option<Agent>, action: &str) -> Result<Agent, String> {
     from.ok_or_else(|| {
-        format!("{action} 누가 하는지 -f 로 적어 주세요 (맡긴 쪽 또는 주인(owner)만 할 수 있습니다)")
+        format!("{action} 누가 하는지 -f 로 적어 주세요 (맡긴 쪽, 주인(owner), 진행 중인 일감의 완료는 담당자)")
     })
 }
 
@@ -414,7 +430,7 @@ fn change_status<S: Store>(
         let verb = match issue.status {
             Status::Open => "다시 마당에 놓았습니다",
             Status::InProgress => "달구기 시작했습니다",
-            Status::Done => "담금질했습니다. 확인을 기다립니다",
+            Status::Done => "담금질했습니다. 검토를 기다립니다",
             Status::Closed => "거뒀습니다",
             Status::Cancelled => "치웠습니다",
         };
