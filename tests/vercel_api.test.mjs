@@ -10,6 +10,7 @@ import handler, {
   clearYardCaches,
   decodeIssueBody,
   encodeIssueBody,
+  listAgents,
   REGISTERED_API_PATHS,
   sanitizeUploadPath,
   signSession,
@@ -671,4 +672,143 @@ test("no fallback signing secret or anonymous owner",async () => {
   assert.equal((await call({method:"GET",url:"/api/yard",headers:{}})).statusCode,500);
   process.env.MADANG_TOKEN_SECRET="test";
   assert.equal((await call({method:"GET",url:"/api/yard",headers:{}})).statusCode,401);
+});
+
+test("canonical agent names prefer server profiles over roster across /api/profiles and /api/yard", async (t) => {
+  const config = { MADANG_GITHUB_REPO: "test/names", MADANG_GITHUB_TOKEN: "mock-token", MADANG_PASSCODE: "pw", MADANG_TOKEN_SECRET: "names-secret" };
+  for (const [key, value] of Object.entries(config)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  t.after(clearYardCaches);
+  t.after(clearAuthStateCache);
+  const authDoc = {
+    roster: {
+      design: { name: "디자인팀", role: "UI/UX 디자인" },
+      geuli: { name: "geuli", role: "글쓰기(로컬)" },
+      pickle: { name: "pickle", role: "" },
+    },
+  };
+  const profilesDoc = {
+    brandName: "모루 마당",
+    brandAvatar: "mo",
+    agents: {
+      design: { name: "결이", role: "화면의 결을 맞추는 디자인 담당" },
+      geuli: { name: "글리", role: "자연스럽게 읽히는 글 쓰는 애" },
+    },
+  };
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const p = new URL(url).pathname;
+    if (p === "/repos/test/names/contents/madang-auth.json") {
+      return Response.json({ sha: "a1", content: Buffer.from(JSON.stringify(authDoc)).toString("base64") });
+    }
+    if (p === "/repos/test/names/contents/madang-profiles.json") {
+      return Response.json({ sha: "p1", content: Buffer.from(JSON.stringify(profilesDoc)).toString("base64") });
+    }
+    if (p === "/repos/test/names/issues") return Response.json([]);
+    return Response.json({ message: "Not Found" }, { status: 404 });
+  });
+  const cookie = `madang_session=${signSession("owner", "names-secret")}`;
+
+  const profRes = await call({ method: "GET", url: "/api/profiles", headers: { cookie } });
+  assert.equal(profRes.statusCode, 200);
+  assert.equal(profRes.headers["cache-control"], "no-store");
+  const profBody = JSON.parse(profRes.body);
+  assert.equal(profBody.agents.find(a => a.id === "design")?.name, "결이");
+  assert.equal(profBody.agents.find(a => a.id === "design")?.role, "화면의 결을 맞추는 디자인 담당");
+  assert.equal(profBody.agents.find(a => a.id === "geuli")?.name, "글리");
+  assert.equal(profBody.agents.find(a => a.id === "pickle")?.name, "pickle");
+
+  const yardRes = await call({ method: "GET", url: "/api/yard", headers: { cookie } });
+  assert.equal(yardRes.statusCode, 200);
+  assert.equal(yardRes.headers["cache-control"], "no-store");
+  const yardBody = JSON.parse(yardRes.body);
+  assert.equal(yardBody.agents.find(a => a.id === "design")?.name, "결이");
+  assert.equal(yardBody.agents.find(a => a.id === "geuli")?.name, "글리");
+  assert.equal(yardBody.agents.find(a => a.id === "pickle")?.name, "pickle");
+
+  // Direct helper fallback check
+  const direct = listAgents({ agents: { design: { name: "결이" } } });
+  assert.equal(direct.find(a => a.id === "design")?.name, "결이");
+  assert.equal(direct.find(a => a.id === "geuli")?.name, "geuli");
+});
+
+test("web UI resolves names from server profiles first, ignoring stale localStorage across selects, drawer, lounge and auth", async () => {
+  const source = readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const storage = new Map([[
+    "madang_profile_prefs_v1",
+    JSON.stringify({
+      brandName: "옛 마당",
+      brandAvatar: "🦊",
+      agents: {
+        design: { name: "디자인팀", role: "옛 역할" },
+        geuli: { name: "geuli", role: "옛 글쓰기" },
+      },
+    }),
+  ]]);
+  const agents = [
+    { id: "design", name: "디자인팀", role: "UI/UX 디자인" },
+    { id: "geuli", name: "geuli", role: "글쓰기(로컬)" },
+    { id: "pickle", name: "pickle", role: "" },
+    { id: "owner", name: "주인", role: "사람" },
+  ];
+  const profiles = {
+    brandName: "모루 마당",
+    brandAvatar: "mo",
+    agents: {
+      design: { name: "결이", role: "화면의 결을 맞추는 디자인 담당" },
+      geuli: { name: "글리", role: "자연스럽게 읽히는 글 쓰는 애" },
+    },
+  };
+  const issue = {
+    id: 1, title: "수다방", kind: "chat", status: "open", from: "design",
+    to: ["geuli", "pickle"], comments: [{ id: 10, author: "geuli", body: "안녕", created_at: 1 }],
+    next: [], labels: [], updated_at: 1,
+  };
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, {
+      value: "", innerHTML: "", textContent: "", hidden: false,
+      addEventListener() {}, reset() {}, showModal() {}, focus() {},
+    });
+    return elements.get(selector);
+  };
+  const context = {
+    document: { querySelector: element, addEventListener() {} },
+    window: { addEventListener() {} }, location: { hash: "" }, setInterval() {},
+    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    fetch: () => new Promise(() => {}),
+    fixture: { agents, profiles, issues: [issue], auth: { enabled: true, user: "design" } },
+  };
+  const app = runInNewContext(
+    `${source}\nstate.yard = fixture; ({ agentInfo, openLeave, renderDrawer, renderLounge, renderAuth })`,
+    context,
+  );
+  assert.equal(app.agentInfo("design").name, "결이");
+  assert.equal(app.agentInfo("geuli").name, "글리");
+  assert.equal(app.agentInfo("pickle").name, "pickle");
+
+  app.renderAuth();
+  assert.match(element("#logout-btn").innerHTML, /결이 · /);
+  assert.doesNotMatch(element("#logout-btn").innerHTML, /design · /);
+
+  app.openLeave();
+  assert.match(element("#leave-from").innerHTML, /결이 \(화면의 결을 맞추는 디자인 담당\)/);
+  assert.doesNotMatch(element("#leave-from").innerHTML, /디자인팀/);
+
+  await app.renderDrawer(1);
+  assert.match(element("#drawer-body").innerHTML, /결이 \(화면의 결을 맞추는 디자인 담당\)/);
+  assert.match(element("#drawer-body").innerHTML, /글리 \(자연스럽게 읽히는 글 쓰는 애\)/);
+  assert.doesNotMatch(element("#drawer-body").innerHTML, /디자인팀/);
+  assert.doesNotMatch(element("#drawer-body").innerHTML, />geuli \(/);
+
+  await app.renderLounge();
+  assert.match(element("#lounge").innerHTML, /결이 \(화면의 결을 맞추는 디자인 담당\)/);
+  assert.match(element("#lounge").innerHTML, /글리 \(자연스럽게 읽히는 글 쓰는 애\)/);
+  assert.doesNotMatch(element("#lounge").innerHTML, /디자인팀/);
+  assert.doesNotMatch(element("#lounge").innerHTML, />geuli \(/);
 });

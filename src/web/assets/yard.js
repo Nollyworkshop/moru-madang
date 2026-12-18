@@ -306,14 +306,20 @@ function isAvatarUrl(v) {
 }
 
 function effectivePrefs() {
-  const srv = (state.yard && state.yard.profiles) || {};
-  const mergedAgents = { ...(srv.agents || {}) };
-  for (const [k, v] of Object.entries((prefs && prefs.agents) || {})) {
+  const hasServerProfiles = Boolean(state.yard && state.yard.profiles && typeof state.yard.profiles === "object");
+  const srv = hasServerProfiles ? state.yard.profiles : {};
+  const mergedAgents = {};
+  if (!hasServerProfiles) {
+    for (const [k, v] of Object.entries((prefs && prefs.agents) || {})) {
+      mergedAgents[k] = { ...v };
+    }
+  }
+  for (const [k, v] of Object.entries(srv.agents || {})) {
     mergedAgents[k] = { ...(mergedAgents[k] || {}), ...v };
   }
   return {
-    brandName: prefs.brandName || srv.brandName || "",
-    brandAvatar: (prefs.brandAvatar && prefs.brandAvatar !== "mo") ? prefs.brandAvatar : (srv.brandAvatar || prefs.brandAvatar || "mo"),
+    brandName: hasServerProfiles ? (srv.brandName || "") : (prefs.brandName || ""),
+    brandAvatar: hasServerProfiles ? (srv.brandAvatar || "mo") : (prefs.brandAvatar || "mo"),
     agents: mergedAgents,
   };
 }
@@ -324,11 +330,21 @@ function agentInfo(id) {
   const custom = (ep.agents && ep.agents[id]) || {};
   return {
     id,
-    name: custom.name || base.name,
-    role: custom.role || base.role,
+    name: (typeof custom.name === "string" && custom.name.trim()) ? custom.name.trim() : base.name,
+    role: (typeof custom.role === "string" && custom.role.trim()) ? custom.role.trim() : base.role,
     avatar: custom.avatar || (id === "moru" ? "mo" : "dot"),
     color: custom.color || AGENT_COLOR[id] || "#71717a",
   };
+}
+
+function agentOptionsHtml(selected) {
+  return ((state.yard && state.yard.agents) || [])
+    .map(base => {
+      const a = agentInfo(base.id);
+      const rolePart = a.role ? ` (${esc(a.role)})` : "";
+      return `<option value="${esc(a.id)}" ${a.id === selected ? "selected" : ""}>${esc(a.name)}${rolePart}</option>`;
+    })
+    .join("");
 }
 
 function renderBrand() {
@@ -536,7 +552,9 @@ function renderAuth() {
   const btn = $("#logout-btn");
   btn.hidden = !auth.enabled;
   if (auth.enabled && auth.user) {
-    btn.innerHTML = `<span class="logout-user">${esc(auth.user)} · </span>로그아웃`;
+    const known = state.yard?.agents?.some(a => a.id === auth.user);
+    const label = known ? agentInfo(auth.user).name : auth.user;
+    btn.innerHTML = `<span class="logout-user">${esc(label)} · </span>로그아웃`;
   }
 }
 
@@ -825,9 +843,6 @@ async function renderLounge() {
   const keepAuthor = defaultAuthor();
   const keepDraft = $("#lounge-body") ? $("#lounge-body").value : "";
   const t = splitTitle(activeRoom.title);
-  const agentOptions = selected => state.yard.agents
-    .map(a => `<option value="${esc(a.id)}" ${a.id === selected ? "selected" : ""}>${esc(a.name)} (${esc(a.role)})</option>`)
-    .join("");
 
   const msgs = (activeRoom.comments || []).map(c => {
     const isOwner = c.author === "owner";
@@ -875,7 +890,7 @@ async function renderLounge() {
         <div class="note-form-foot">
           <div class="inline-row">
             <label for="lounge-author">말하는 쪽</label>
-            <select id="lounge-author">${agentOptions(keepAuthor)}</select>
+            <select id="lounge-author">${agentOptionsHtml(keepAuthor)}</select>
             <button type="button" class="btn-ghost upload-img-btn" data-upload-target="lounge" style="height:30px;padding:0 9px;font-size:12px;">🖼 이미지</button>
           </div>
           <button class="btn-primary" type="submit">보내기</button>
@@ -934,10 +949,6 @@ async function renderDrawer(id, fetchFresh = false) {
       <div class="comment-body md-body">${renderRichText(c.body)}</div>
     </li>`).join("");
 
-  const agentOptions = selected => state.yard.agents
-    .map(a => `<option value="${esc(a.id)}" ${a.id === selected ? "selected" : ""}>${esc(a.name)} (${esc(a.role)})</option>`)
-    .join("");
-
   $("#drawer-body").innerHTML = `
     <header class="drawer-head">
       <div class="drawer-head-row">
@@ -975,7 +986,7 @@ async function renderDrawer(id, fetchFresh = false) {
       <div class="action-panel">
         <div class="inline-row">
           <label for="move-actor">실행 주체</label>
-          <select id="move-actor">${agentOptions(keepActor)}</select>
+          <select id="move-actor">${agentOptionsHtml(keepActor)}</select>
           <button type="button" class="btn-ghost" id="mark-seen-btn" style="height:30px;padding:0 10px;font-size:12px;">읽음 표시</button>
         </div>
         ${canClose ? `<textarea id="result-input-text" class="result-input" rows="2" placeholder="완료 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result?.summary || issue.result || "")}</textarea>` : ""}
@@ -994,7 +1005,7 @@ async function renderDrawer(id, fetchFresh = false) {
         <div class="note-form-foot">
           <div class="inline-row">
             <label for="note-author">작성자</label>
-            <select id="note-author">${agentOptions(keepAuthor)}</select>
+            <select id="note-author">${agentOptionsHtml(keepAuthor)}</select>
             <button type="button" class="btn-ghost upload-img-btn" data-upload-target="note" style="height:30px;padding:0 9px;font-size:12px;">🖼 이미지</button>
           </div>
           <button class="btn-primary" type="submit">댓글 등록</button>
@@ -1023,12 +1034,7 @@ function openLeave(prefill = {}) {
   $("#project-suggestions").innerHTML = suggestions.map(p => `<option value="${esc(p)}">`).join("");
 
   const author = defaultAuthor();
-  $("#leave-from").innerHTML = y.agents
-    .map(base => {
-      const a = agentInfo(base.id);
-      return `<option value="${esc(a.id)}" ${a.id === author ? "selected" : ""}>${esc(a.name)} (${esc(a.role)})</option>`;
-    })
-    .join("");
+  $("#leave-from").innerHTML = agentOptionsHtml(author);
 
   $("#leave-to").innerHTML = `
     <label class="pick-chip"><input type="checkbox" name="to" value="all" ${prefill.toAll ? "checked" : ""}><span>모두에게</span></label>`
@@ -1366,20 +1372,23 @@ function openEditor(target) {
 
 async function saveEdit(patch) {
   // Only the edited item is sent; the server merges it into madang-profiles.json.
+  const payload = editTarget === "brand"
+    ? { brandName: patch.brandName, brandAvatar: patch.brandAvatar }
+    : { agents: { [editTarget]: patch } };
+  try {
+    const res = await api("/api/profiles", payload);
+    if (state.yard && res && res.profiles) state.yard.profiles = res.profiles;
+    if (state.yard && res && Array.isArray(res.agents)) state.yard.agents = res.agents;
+    return;
+  } catch (_) {
+    // Local Rust server falls back cleanly to browser localStorage.
+  }
   if (editTarget === "brand") {
     prefs = { ...prefs, brandName: patch.brandName, brandAvatar: patch.brandAvatar };
   } else {
     prefs = { ...prefs, agents: { ...(prefs.agents || {}), [editTarget]: patch } };
   }
   savePrefs(prefs);
-  const payload = editTarget === "brand"
-    ? { brandName: patch.brandName, brandAvatar: patch.brandAvatar }
-    : { agents: { [editTarget]: patch } };
-  try {
-    await api("/api/profiles", payload);
-  } catch (_) {
-    // Local Rust server falls back cleanly to browser localStorage.
-  }
 }
 
 $("#brand-edit").addEventListener("click", () => openEditor("brand"));

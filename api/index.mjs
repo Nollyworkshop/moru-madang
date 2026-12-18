@@ -99,8 +99,16 @@ export function applyRoster(roster = {}) {
   return AGENTS;
 }
 
-export function listAgents() {
-  return AGENTS.map(a => ({ ...a }));
+export function listAgents(profiles = null) {
+  const map = profiles && typeof profiles === "object" && profiles.agents && typeof profiles.agents === "object"
+    ? profiles.agents
+    : null;
+  return AGENTS.map(a => {
+    const p = map && map[a.id] && typeof map[a.id] === "object" ? map[a.id] : null;
+    const name = p && typeof p.name === "string" && p.name.trim() ? p.name.trim() : a.name;
+    const role = p && typeof p.role === "string" && p.role.trim() ? p.role.trim() : a.role;
+    return { ...a, name, role };
+  });
 }
 
 function repoConfigured() {
@@ -1940,9 +1948,13 @@ export default async function handler(req, res) {
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.setHeader("Cache-Control", "no-store");
+        let profiles = null;
+        if (repoConfigured()) {
+          try { ({ profiles } = await fetchProfilesFromGitHub(getRepoConfig())); } catch {}
+        }
         return res.end(renderAuthorizeHtml({
           clientName: client.name,
-          agents: AGENTS,
+          agents: listAgents(profiles),
           params: { client_id: clientId, redirect_uri: redirectUri, code_challenge: codeChallenge, state: stateParam },
           csrfToken: csrf,
         }));
@@ -2183,14 +2195,16 @@ export default async function handler(req, res) {
 
       if (method === "GET" && pathname === "/api/profiles") {
         const { profiles } = await fetchProfilesFromGitHub(cfg);
-        return sendJson(res, 200, { ok: true, profiles, agents:listAgents() });
+        res.setHeader("Cache-Control", "no-store");
+        return sendJson(res, 200, { ok: true, profiles, agents: listAgents(profiles) });
       }
 
       if (method === "POST" && pathname === "/api/profiles") {
         const body = await readJsonBody(req);
         const actor = bearerAgent || "owner";
         const updated = await updateProfilesInGitHub(cfg, actor, body, Boolean(bearerAgent));
-        return sendJson(res, 200, updated);
+        res.setHeader("Cache-Control", "no-store");
+        return sendJson(res, 200, { ...updated, agents: listAgents(updated.profiles) });
       }
 
       if (method === "GET" && pathname === "/api/yard") {
@@ -2200,11 +2214,12 @@ export default async function handler(req, res) {
         ]);
         const issues = raw.filter(g => !g.pull_request).map(g => ghToIssue(g, []));
         const projects = Array.from(new Set(issues.map(i => i.project).filter(Boolean))).sort();
+        res.setHeader("Cache-Control", "no-store");
         return sendJson(res, 200, {
           source: { kind: "github", label: cfg.repo, url: `https://github.com/${cfg.repo}/issues` },
           auth: { enabled: auth.enabled, ...(user ? { user } : {}) },
           profiles: prof.profiles,
-          agents: AGENTS,
+          agents: listAgents(prof.profiles),
           kinds: KINDS,
           projects,
           stages: STAGES,
