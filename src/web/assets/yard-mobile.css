@@ -1,0 +1,180 @@
+/* owner: yard-mobile css; allowed imports: shared yard CSS cascade; forbidden imports: external packages and server internals; callers/tests: yard asset bundle, web UI tests; verification: node tests, Rust server tests, mobile browser */
+/* ---------- Global Keyboard Focus Accessibility ---------- */
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px rgba(10, 10, 11, 0.08);
+}
+
+.search-wrap input:focus-visible {
+  box-shadow: none;
+}
+
+.search-wrap:focus-within {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px rgba(10, 10, 11, 0.08);
+}
+
+/* ---------- Mobile Responsive (<= 768px) ---------- */
+@media (max-width: 768px) {
+  .mobile-menu-btn {
+    display: inline-flex;
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+  }
+  .topbar {
+    height: auto;
+    padding: 10px 14px;
+    gap: 8px;
+  }
+  .topbar-left {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .brand-wrap {
+    margin-right: auto;
+  }
+  .topbar-right {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .profile-menu {
+    display: none;
+  }
+  .sidebar-foot {
+    display: block;
+  }
+  .search-wrap {
+    display: flex !important;
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+  .search-wrap input {
+    width: 100%;
+    min-width: 0;
+  }
+  .mobile-tabs {
+    display: grid;
+    order: 4;
+    width: 100%;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .mobile-tabs .mode-tab {
+    justify-content: center;
+    padding: 0 4px;
+    font-size: 12px;
+    gap: 4px;
+  }
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+  .sidebar-veil {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(10, 10, 11, 0.36);
+    z-index: 55;
+  }
+  .sidebar-veil[hidden] {
+    display: none;
+  }
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    height: 100dvh;
+    width: min(296px, 84vw);
+    z-index: 60;
+    box-shadow: var(--shadow-md);
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+  }
+  body[data-mobile-sidebar="open"] .sidebar {
+    transform: translateX(0);
+  }
+  .sidebar-close-btn {
+    display: inline-flex;
+    width: 32px;
+    height: 32px;
+  }
+  .board-wrap, .list-wrap, .stats-wrap, .editorial-wrap, .lounge-wrap, .agents-wrap {
+    padding: 14px 14px 28px;
+  }
+  .compact-toolbar {
+    padding: 8px 14px;
+    position: relative;
+  }
+  .compact-toolbar .filter-row {
+    padding-right: 20px;
+    -webkit-mask-image: linear-gradient(to right, #000 90%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 90%, transparent 100%);
+  }
+  .compact-toolbar .chip-group,
+  .compact-toolbar .active-filter-pills {
+    flex-shrink: 0;
+  }
+  .list-head {
+    padding: 14px 16px;
+  }
+  .list-table thead {
+    display: none;
+  }
+  .list-table, .list-table tbody, .list-row {
+    display: block;
+    width: 100%;
+  }
+  .list-row {
+    padding: 12px 14px;
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas:
+      "no stat time"
+      "title title title"
+      "proj who who";
+    gap: 4px 8px;
+    align-items: center;
+  }
+  .list-row td {
+    padding: 0;
+    display: block;
+    width: auto !important;
+  }
+  .list-row .col-no { grid-area: no; }
+  .list-row .col-stat { grid-area: stat; }
+  .list-row .col-time { grid-area: time; text-align: right; }
+  .list-row .col-title { grid-area: title; white-space: normal; }
+  .list-row .list-title-text { white-space: nowrap; }
+  .list-row .col-proj { grid-area: proj; }
+  .list-row .col-who { grid-area: who; justify-self: end; }
+  .list-foot {
+    padding: 12px 14px;
+  }
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stats-grid, .bar-list-2col {
+    grid-template-columns: 1fr;
+  }
+  .bar-row {
+    grid-template-columns: 98px minmax(0, 1fr) 40px;
+  }
+}
+
+/* Control-specific font sizes otherwise override the mobile minimum. */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  input, select, textarea { font-size: 16px !important; }
+}

@@ -415,6 +415,9 @@ pub fn login_page_html(auth: &AuthConfig, error_msg: Option<&str>) -> String {
     height: 40px; padding: 0 12px; border: 1px solid #d4d4d8; border-radius: 8px;
     font-size: 14px; outline: none;
   }}
+  @media (max-width: 768px), (hover: none) and (pointer: coarse) {{
+    .login-form input {{ font-size: 16px; }}
+  }}
   .login-form input:focus {{ border-color: #0a0a0b; }}
   .login-form button {{
     height: 40px; border: none; border-radius: 8px; background: #0a0a0b; color: #fff;

@@ -1,0 +1,278 @@
+/* owner: yard-list css; allowed imports: shared yard CSS cascade; forbidden imports: external packages and server internals; callers/tests: yard asset bundle, web UI tests; verification: node tests, Rust server tests, mobile browser */
+/* ---------- Main Container & Board Toolbar ---------- */
+.app-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+}
+
+.compact-toolbar {
+  padding: 10px 24px;
+  gap: 8px;
+  background: #ffffff;
+  border-bottom: 1px solid var(--line);
+}
+
+.active-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.active-pill:hover {
+  background: #f4f4f5;
+}
+
+.active-pill-reset {
+  border-style: dashed;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+/* Keep Kanban board wrap on original subtle canvas */
+.board-wrap {
+  background: var(--bg);
+  flex: 1;
+}
+
+/* Clean White SaaS canvas for all non-board views */
+.list-wrap,
+.stats-wrap,
+.editorial-wrap,
+.lounge-wrap,
+.agents-wrap {
+  background: #ffffff;
+  padding: 28px 32px 44px;
+  flex: 1;
+}
+
+.list-shell,
+.stats-shell,
+.editorial-shell,
+.lounge-shell,
+.agents-shell {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.foot {
+  background: #ffffff;
+  border-top: 1px solid var(--line);
+  padding: 14px 28px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* ---------- List View (Clean White SaaS Table) ---------- */
+.list-shell {
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-outer);
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.list-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.section-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+}
+
+.list-total-badge {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #f4f4f5;
+  color: var(--ink-3);
+}
+
+.list-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.list-ctrl select {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-inner);
+  background: #ffffff;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.list-dir-btn {
+  height: 32px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  border-radius: var(--radius-inner);
+  border-color: var(--line);
+}
+
+.list-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.list-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13.5px;
+}
+
+.list-table thead th {
+  text-align: left;
+  padding: 11px 16px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  background: #fafafa;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.list-table .col-no { width: 70px; }
+.list-table .col-title { width: auto; }
+.list-table .col-proj { width: 138px; }
+.list-table .col-stat { width: 98px; }
+.list-table .col-who { width: 126px; }
+.list-table .col-time { width: 92px; text-align: right; }
+
+.list-row {
+  cursor: pointer;
+  border-bottom: 1px solid var(--line);
+  transition: background 0.1s;
+}
+
+.list-row:last-child { border-bottom: none; }
+.list-row:hover { background: #fafafa; }
+.list-row:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+
+.list-row td {
+  padding: 13px 16px;
+  vertical-align: middle;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.list-title-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.list-title-text {
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.list-ava {
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.list-row .col-time {
+  font-size: 12px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.list-muted {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.list-empty {
+  text-align: center;
+  padding: 44px 16px;
+  color: var(--ink-3);
+  font-size: 13.5px;
+}
+
+.list-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 22px;
+  border-top: 1px solid var(--line);
+  background: #fafafa;
+}
+
+.list-range {
+  font-size: 12px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.list-pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.list-page-num {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  min-width: 52px;
+  text-align: center;
+}

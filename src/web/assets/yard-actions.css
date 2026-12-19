@@ -1,0 +1,155 @@
+/* owner: yard-actions css; allowed imports: shared yard CSS cascade; forbidden imports: external packages and server internals; callers/tests: yard asset bundle, web UI tests; verification: node tests, Rust server tests, mobile browser */
+
+.action-panel {
+  padding: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inline-row label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.inline-row select {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+.move-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.move-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.move-btn:hover { background: var(--surface-subtle); }
+.move-btn.is-primary,
+.move-btn.to-closed { background: var(--ink); border-color: var(--ink); color: #fff; }
+.move-btn.is-primary:hover,
+.move-btn.to-closed:hover { opacity: 0.88; background: var(--ink); }
+.move-btn.to-cancelled { color: var(--danger); border-color: #fecaca; }
+.move-btn.to-cancelled:hover { background: var(--danger-bg); }
+
+.result-input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  font-size: 12.5px;
+  resize: vertical;
+}
+
+.labels-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.labels-row code {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+}
+
+/* ---------- Comments ---------- */
+.comments {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.comment-item {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.comment-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.comment-head time {
+  margin-left: auto;
+  font-size: 11.5px;
+}
+
+.comment-body {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.note-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.note-form textarea {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  resize: vertical;
+  font-size: 13.5px;
+}
+
+.note-form textarea:focus {
+  outline: none;
+  border-color: var(--ink);
+}
+
+.note-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

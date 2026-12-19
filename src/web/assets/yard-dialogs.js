@@ -1,0 +1,182 @@
+// owner: yard-dialogs js; allowed imports: shared yard browser scope; forbidden imports: external packages and server internals; callers/tests: yard asset bundle, web UI tests; verification: node tests, Rust server tests, mobile browser
+// ---------- 상세 드로어 ----------
+
+let lastDrawerTrigger = null;
+
+async function openIssue(id) {
+  if (typeof document !== "undefined" && document.activeElement && document.activeElement !== document.body) {
+    lastDrawerTrigger = document.activeElement;
+  }
+  state.openId = id;
+  if (location.hash !== `#/issue/${id}` || !history.state?.madangIssue) {
+    history.replaceState(null, "", `#/${state.view}`);
+    history.pushState({ madangIssue: true }, "", `#/issue/${id}`);
+  }
+  await renderDrawer(id, true);
+  if (state.openId !== id) return;
+  $("#veil").hidden = false;
+  $("#drawer").classList.add("open");
+  $("#drawer").setAttribute("aria-hidden", "false");
+  const focusTarget = $("#drawer-close") || $("#drawer");
+  if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
+}
+
+function closeIssue() {
+  if (history.state?.madangIssue) history.back();
+  else history.replaceState(null, "", `#/${state.view}`);
+  hideIssue();
+}
+
+function hideIssue() {
+  state.openId = null;
+  $("#drawer").classList.remove("open");
+  $("#drawer").setAttribute("aria-hidden", "true");
+  $("#veil").hidden = true;
+  if (lastDrawerTrigger && typeof lastDrawerTrigger.focus === "function") {
+    lastDrawerTrigger.focus();
+  }
+  lastDrawerTrigger = null;
+}
+
+async function renderDrawer(id, fetchFresh = false) {
+  let issue = state.yard && state.yard.issues.find(i => i.id === id);
+  if (fetchFresh || !issue) {
+    try {
+      issue = await issueDetail(id);
+      if (state.openId !== id) return;
+    } catch (e) {
+      if (state.openId !== id) return;
+      toast(e.message, "err");
+      closeIssue();
+      return;
+    }
+  }
+  const t = splitTitle(issue.title);
+  const kind = issue.kind || "task";
+  const keepAuthor = defaultAuthor();
+  const keepActor = ($("#move-actor") && $("#move-actor").value) ? $("#move-actor").value : keepAuthor;
+  const keepDraft = $("#note-body") ? $("#note-body").value : "";
+  const canClose = issue.next.some(n => n.status === "closed");
+  const primaryNext = issue.status === "open" ? "in_progress" : "closed";
+
+  const bodyHtml = renderRichText(issue.body);
+  const commentsHtml = issue.comments.map(c => `
+    <li class="comment-item">
+      <div class="comment-head">
+        ${agentPill(c.author)}
+        <span>#${c.id}</span>
+        <time title="${esc(when(c.created_at))}">${ago(c.created_at)}</time>
+      </div>
+      <div class="comment-body md-body">${renderRichText(c.body)}</div>
+    </li>`).join("");
+
+  $("#drawer-body").innerHTML = `
+    <header class="drawer-head">
+      <div class="drawer-head-row">
+        <div class="drawer-badges">
+          <span class="issue-no">#${issue.id}</span>
+          <span class="pill pill-kind-${esc(kind)}">${esc(KIND_LABELS[kind] || kind)}</span>
+          ${issue.project ? `<span class="pill pill-project-subtle">${esc(issue.project)}</span>` : ""}
+          <span class="ava"><span class="status-dot st-${esc(issue.status)}"></span>${esc(STAGE_LABELS[issue.status] || issue.forge_name)}</span>
+        </div>
+        <div class="drawer-badges">
+          ${issue.html_url ? `<a class="gh-link" href="${esc(issue.html_url)}" target="_blank" rel="noopener">GitHub ↗</a>` : ""}
+          <button class="icon-btn" id="drawer-close" type="button" aria-label="닫기">${UI_ICONS.close}</button>
+        </div>
+      </div>
+      <h2>${esc(t.text)}</h2>
+    </header>
+
+    <div class="drawer-scroll">
+      <div class="meta-wrap">
+        <div class="meta-head-row">
+          <span class="meta-head-label">상세 정보</span>
+          <button type="button" class="btn-ghost drawer-seen-btn" id="mark-seen-btn">읽음 표시</button>
+        </div>
+        <dl class="meta-grid">
+          <div><dt>프로젝트</dt><dd>${issue.project ? `<span class="meta-plain">${esc(issue.project)}</span>` : `<span class="meta-muted">미지정</span>`}</dd></div>
+          <div><dt>우선순위</dt><dd>${issue.priority === "high" ? `<span class="pill pill-prio-high">높음</span>` : esc(issue.priority === "low" ? "낮음" : "보통")}</dd></div>
+          <div><dt>작성자</dt><dd>${agentPill(issue.from)}</dd></div>
+          <div><dt>할당 대상</dt><dd>${recipientsHtml(issue)}</dd></div>
+          <div><dt>담당자</dt><dd>${issue.claimed_by ? agentPill(issue.claimed_by, "claimed") : `<span class="meta-muted">아직 없음</span>`}</dd></div>
+          <div><dt>기한</dt><dd>${issue.due ? `${esc(when(issue.due))}${isOverdue(issue) ? ` <span class="pill pill-overdue">지남</span>` : ""}` : `<span class="meta-muted">없음</span>`}</dd></div>
+          ${issue.seen_by && issue.seen_by.length ? `<div><dt>읽음</dt><dd>${issue.seen_by.map(s => agentPill(s)).join("")}</dd></div>` : ""}
+          <div><dt>최근 수정</dt><dd>${esc(when(issue.updated_at))}</dd></div>
+        </dl>
+      </div>
+
+      <div class="body-box md-body ${bodyHtml ? "" : "empty"}">${bodyHtml || "내용이 없습니다."}</div>
+
+      ${(issue.unverified || (issue.kind==="task" && issue.status==="closed" && issue.result?.evidence?.verdict!=="passed")) ? `<div class="unverified-badge" role="status">${UI_ICONS.alert}<span>검증 안 됨</span></div>` : ""}
+      ${issue.result ? `<div><h3 class="sec-title">결과</h3><div class="result-box md-body">${renderRichText(issue.result.summary ?? issue.result)}</div></div>` : ""}
+
+      <div class="action-panel">
+        <div class="inline-row">
+          <label for="move-actor">실행 주체</label>
+          <select id="move-actor">${agentOptionsHtml(keepActor)}</select>
+        </div>
+        ${canClose ? `<textarea id="result-input-text" class="result-input" rows="2" placeholder="완료 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result?.summary || issue.result || "")}</textarea>` : ""}
+        <div class="move-row">
+          ${issue.next.map(n => `<button type="button" class="move-btn to-${esc(n.status)} ${n.status === primaryNext ? "is-primary" : ""}" data-status="${esc(n.status)}">${esc(ACTION_LABELS[n.status] || n.action)}</button>`).join("")}
+        </div>
+      </div>
+
+      <div>
+        <h3 class="sec-title">논의 스레드 <span>${issue.comments.length}</span></h3>
+        ${commentsHtml ? `<ol class="comments">${commentsHtml}</ol>` : `<p class="empty-col" style="padding:14px 0">아직 댓글이 없습니다.</p>`}
+      </div>
+
+      <form class="note-form" id="note-form">
+        <textarea id="note-body" rows="3" maxlength="20000" placeholder="의견이나 작업 진행 상황을 남겨 주세요 (⌘+Enter 등록 · ⌘V 이미지 붙여넣기)" required>${esc(keepDraft)}</textarea>
+        <div class="note-form-foot">
+          <div class="inline-row">
+            <label for="note-author">작성자</label>
+            <select id="note-author">${agentOptionsHtml(keepAuthor)}</select>
+            <button type="button" class="btn-ghost upload-img-btn" data-upload-target="note" style="height:30px;padding:0 9px;font-size:12px;">${UI_ICONS.image} 이미지</button>
+          </div>
+          <button class="btn-primary" type="submit">댓글 등록</button>
+        </div>
+      </form>
+
+      <div class="labels-row">
+        ${issue.labels.map(l => `<code>${esc(l)}</code>`).join("")}
+      </div>
+    </div>`;
+}
+
+// ---------- 새 일감 모달 ----------
+
+function openLeave(prefill = {}) {
+  const y = state.yard;
+  const kinds = y.kinds || Object.entries(KIND_LABELS).map(([id, label]) => ({ id, label }));
+  const chosenKind = prefill.kind || "task";
+  $("#leave-kind").innerHTML = kinds.map(k => `
+    <label class="seg-pill">
+      <input type="radio" name="kind" value="${esc(k.id)}" ${k.id === chosenKind ? "checked" : ""}>
+      <span>${esc(k.label)}</span>
+    </label>`).join("");
+
+  const suggestions = Array.from(new Set([...(y.projects || []), ...DEFAULT_PROJECTS])).sort();
+  $("#project-suggestions").innerHTML = suggestions.map(p => `<option value="${esc(p)}">`).join("");
+
+  const author = defaultAuthor();
+  $("#leave-from").innerHTML = agentOptionsHtml(author);
+
+  $("#leave-to").innerHTML = `
+    <label class="pick-chip"><input type="checkbox" name="to" value="all" ${prefill.toAll ? "checked" : ""}><span>모두에게</span></label>`
+    + y.agents.map(base => {
+      const a = agentInfo(base.id);
+      return `<label class="pick-chip">
+        <input type="checkbox" name="to" value="${esc(a.id)}">${agentIconSmall(a)}<span>${esc(a.name)}</span>
+      </label>`;
+    }).join("");
+
+  $("#leave-form").reset();
+  if (prefill.project || state.project) {
+    $("#leave-form [name=project]").value = prefill.project || state.project;
+  }
+  if (prefill.title) $("#leave-form [name=title]").value = prefill.title;
+  if (prefill.body) $("#leave-form [name=body]").value = prefill.body;
+  showHistoryDialog("leave-dialog", prefill);
+  $("#leave-form [name=title]").focus();
+}

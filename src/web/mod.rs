@@ -29,8 +29,38 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
-const YARD_CSS: &str = include_str!("assets/yard.css");
-const YARD_JS: &str = include_str!("assets/yard.js");
+const YARD_CSS: &str = concat!(
+    include_str!("assets/yard.css"),
+    include_str!("assets/yard-board.css"),
+    include_str!("assets/yard-card.css"),
+    include_str!("assets/yard-drawer.css"),
+    include_str!("assets/yard-actions.css"),
+    include_str!("assets/yard-modal.css"),
+    include_str!("assets/yard-community.css"),
+    include_str!("assets/yard-lounge-tail.css"),
+    include_str!("assets/yard-responsive.css"),
+    include_str!("assets/yard-shell.css"),
+    include_str!("assets/yard-sidebar.css"),
+    include_str!("assets/yard-list.css"),
+    include_str!("assets/yard-statistics.css"),
+    include_str!("assets/yard-mobile.css")
+);
+const YARD_JS: &str = concat!(
+    include_str!("assets/yard.js"),
+    include_str!("assets/yard-rich-text.js"),
+    include_str!("assets/yard-profiles.js"),
+    include_str!("assets/yard-data.js"),
+    include_str!("assets/yard-navigation.js"),
+    include_str!("assets/yard-statistics.js"),
+    include_str!("assets/yard-board.js"),
+    include_str!("assets/yard-community.js"),
+    include_str!("assets/yard-dialogs.js"),
+    include_str!("assets/yard-issue-events.js"),
+    include_str!("assets/yard-submit.js"),
+    include_str!("assets/yard-profile-editor.js"),
+    include_str!("assets/yard-profile-events.js"),
+    include_str!("assets/yard-lifecycle.js")
+);
 const MO_PNG: &[u8] = include_bytes!("assets/mo.png");
 /// 모루(모루대) 모양 미니멀 아이콘
 const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0a0a0b"/><path d="M6 12h20c0 3-3 5-8 5h-1v3h4v3H11v-3h4v-3h-2c-4 0-7-2-7-5z" fill="#ffffff"/></svg>"##;

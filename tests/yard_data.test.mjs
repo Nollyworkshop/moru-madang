@@ -1,3 +1,4 @@
+import { readAsset } from "../api/_web-assets.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -67,7 +68,7 @@ test("web UI applies initial fallback on uploaded avatar failure across all surf
   const html = readFileSync(new URL("../src/web/assets/index.html", import.meta.url), "utf8");
   assert.doesNotMatch(html, /layout-switch|data-layout-opt|sidebar-toggle/);
 
-  const source = readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const source = readAsset("yard.js").toString("utf8");
   const elements = new Map();
   const element = selector => {
     if (!elements.has(selector)) {
@@ -152,7 +153,7 @@ test("web UI applies initial fallback on uploaded avatar failure across all surf
 });
 
 test("web UI hides metadata HTML comments and madang JSON blocks in drawer body and comments while preserving code spans", async () => {
-  const source = readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const source = readAsset("yard.js").toString("utf8");
   const elements = new Map();
   const element = selector => {
     if (!elements.has(selector)) {
@@ -237,7 +238,7 @@ test("web UI hides metadata HTML comments and madang JSON blocks in drawer body 
 });
 
 test("list view renders directly from state.yard.issues to match board view status and assignee", () => {
-  const source = readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const source = readAsset("yard.js").toString("utf8");
   const elements = new Map();
   const element = selector => {
     if (!elements.has(selector)) {
@@ -319,7 +320,7 @@ test("web UI design polish: sidebar scope, daily stats chart, lounge comment_cou
   assert.match(html, /id="foot-brand">모루 마당</);
   assert.doesNotMatch(html, /moru-madang · 설치형/);
 
-  const source = readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const source = readAsset("yard.js").toString("utf8");
   const elements = new Map();
   const listeners = new Map();
   const element = selector => {
@@ -328,7 +329,8 @@ test("web UI design polish: sidebar scope, daily stats chart, lounge comment_cou
         value: "", innerHTML: "", textContent: "", hidden: false, disabled: false,
         dataset: {}, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} },
         addEventListener(type, fn) { listeners.set(`${selector}:${type}`, fn); },
-        setAttribute() {}, focus() {}, showModal() {},
+        setAttribute() {}, focus() {}, showModal() { this.open = true; },
+        close() { this.open = false; listeners.get(`${selector}:close`)?.(); },
       });
     }
     return elements.get(selector);
@@ -349,8 +351,23 @@ test("web UI design polish: sidebar scope, daily stats chart, lounge comment_cou
   ];
   const context = {
     document: { querySelector: element, querySelectorAll: () => [], addEventListener() {}, title: "", body: { dataset: {} } },
-    window: { addEventListener() {} },
-    history: { replaceState() {} },
+    window: { addEventListener(type, fn) { listeners.set(type, fn); } },
+    history: {
+      state: null,
+      replaceState(state, _, hash) { this.state = state; context.location.hash = hash; },
+      pushState(state, _, hash) {
+        this.previous = { state: this.state, hash: context.location.hash };
+        this.state = state;
+        if (hash?.startsWith("#")) context.location.hash = hash;
+      },
+      back() {
+        const oldHash = context.location.hash;
+        this.state = this.previous.state;
+        context.location.hash = this.previous.hash;
+        listeners.get("popstate")();
+        if (oldHash !== context.location.hash) listeners.get("hashchange")();
+      },
+    },
     location: { hash: "", search: "" },
     setInterval() {},
     localStorage: { getItem: () => null, setItem() {} },
@@ -377,7 +394,7 @@ test("web UI design polish: sidebar scope, daily stats chart, lounge comment_cou
     },
   };
   const app = runInNewContext(
-    `${source}\nstate.yard = fixture; ({ state, renderSidebar, renderStatistics, renderSource, renderLounge, renderDrawer, renderAgents, openEditor, loadList })`,
+    `${source}\nstate.yard = fixture; ({ state, renderSidebar, renderStatistics, renderSource, renderLounge, renderDrawer, renderAgents, openEditor, openIssue, closeIssue, loadList })`,
     context,
   );
 
@@ -394,6 +411,12 @@ test("web UI design polish: sidebar scope, daily stats chart, lounge comment_cou
   assert.equal(element("#source-pill").hidden, true);
   app.openEditor("brand");
   assert.match(element("#settings-body").innerHTML, /taehwandev\/madang/);
+  assert.equal(context.history.state.madangDialog, "settings-dialog");
+  context.history.back();
+  assert.equal(element("#settings-dialog").open, false);
+  app.openEditor("brand");
+  element("#settings-dialog").close();
+  assert.equal(context.history.state, null);
 
   // Statistics labels & daily chart
   app.renderStatistics();
@@ -414,6 +437,16 @@ test("web UI design polish: sidebar scope, daily stats chart, lounge comment_cou
   assert.match(drawerHtml, /class="unverified-badge"/);
   assert.match(drawerHtml, /class="meta-head-row"[\s\S]*?id="mark-seen-btn"/);
   assert.doesNotMatch(drawerHtml, /class="meta-grid"[\s\S]*?pill-project/);
+  await app.openIssue(10);
+  assert.equal(context.location.hash, "#/issue/10");
+  assert.equal(element("#veil").hidden, false);
+  context.history.back();
+  assert.equal(app.state.openId, null);
+  assert.equal(element("#veil").hidden, true);
+  assert.equal(context.location.hash, "#/lounge");
+  await app.openIssue(10);
+  app.closeIssue();
+  assert.equal(context.location.hash, "#/lounge");
 
   // Agents card separates @id and role, shows shared waiting banner
   app.renderAgents();

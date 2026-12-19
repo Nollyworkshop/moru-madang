@@ -5,8 +5,7 @@ const { change, digest, fail, locked, page, sinceQuery, writeResult } = ticketPr
 // GitHub Issues API (private or public repo) with stateless HMAC-signed session cookies.
 
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
+import { readAsset } from "./_web-assets.mjs";
 import { closeDenial } from "./_status-policy.mjs";
 import { DOCS_RECEIPT, handleDocsSync } from "../integrations/google-docs/server.mjs";
 import {
@@ -33,7 +32,7 @@ import { writingWarning } from "./_writing-warning.mjs";
 
 export { clearAuthStateCache };
 
-const ASSETS_DIR = path.join(process.cwd(), "src", "web", "assets");
+
 const META_PREFIX = "<!-- madang: ";
 const META_SUFFIX = " -->";
 const AUTHOR_PREFIX = "<!-- madang-author: ";
@@ -1682,6 +1681,7 @@ function loginPageHtml(auth, errorMsg = null) {
   .login-gh-btn{display:flex;align-items:center;justify-content:center;width:100%;height:40px;border-radius:8px;background:#0a0a0b;color:#fff;text-decoration:none;font-size:13.5px;font-weight:600}
   .login-sep{margin:16px 0;display:flex;align-items:center;gap:10px;font-size:11.5px;color:#a1a1aa}.login-sep::before,.login-sep::after{content:"";flex:1;height:1px;background:#e4e4e7}
   .login-form{display:flex;flex-direction:column;gap:10px}.login-form input{height:40px;padding:0 12px;border:1px solid #d4d4d8;border-radius:8px;font-size:14px;outline:none}
+  @media (max-width: 768px), (hover: none) and (pointer: coarse){.login-form input{font-size:16px}}
   .login-form button{height:40px;border:none;border-radius:8px;background:#0a0a0b;color:#fff;font-size:13.5px;font-weight:600;cursor:pointer}
   .login-err{margin-bottom:14px;padding:9px 12px;border-radius:8px;background:#fef2f2;color:#dc2626;font-size:12.5px}
 </style></head><body><main class="card">
@@ -1724,8 +1724,9 @@ function sendRedirect(res, location) {
   res.end();
 }
 
+
 function serveAsset(res, fileName, contentType) {
-  const data = fs.readFileSync(path.join(ASSETS_DIR, fileName));
+  const data = readAsset(fileName);
   res.statusCode = 200;
   res.setHeader("Content-Type", contentType);
   const isImage = fileName.endsWith(".png") || fileName.endsWith(".svg");

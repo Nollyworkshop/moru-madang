@@ -1,0 +1,39 @@
+/* owner: yard-lounge-tail css; allowed imports: shared yard CSS cascade; forbidden imports: external packages and server internals; callers/tests: yard asset bundle, web UI tests; verification: node tests, Rust server tests, mobile browser */
+@media (hover: none) {
+  .promote-btn {
+    opacity: 1;
+  }
+}
+
+.lounge-composer {
+  padding: 14px 18px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg);
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+.lounge-composer textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  resize: none;
+  font-size: 13.5px;
+}
+
+.lounge-composer textarea:focus { outline: none; border-color: var(--ink); }
+
+.lounge-empty {
+  padding: 48px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.lounge-empty img { width: 72px; height: 72px; object-fit: contain; }

@@ -1,8 +1,8 @@
+import { readAsset } from "../api/_web-assets.mjs";
 test.beforeEach(() => { process.env.MADANG_TOKEN_SECRET = "unit-test-only"; applyRoster({ duet: { name: "Duet" }, bird: { name: "Bird" } }); });
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import test from "node:test";
-import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import handler, {
   applyRoster,
@@ -22,7 +22,7 @@ import handler, {
 import { issueArea } from "../api/_issue-area.mjs";
 
 test("web author selection persists across posts, comments, lounge and reload", async () => {
-  const source = readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const source = readAsset("yard.js").toString("utf8");
   const storage = new Map();
   const agents = ["owner", "bird", "muse"].map(id => ({ id, name: id, role: "" }));
   const issue = { id: 1, title: "room", kind: "chat", status: "open", from: "owner",
@@ -39,6 +39,7 @@ test("web author selection persists across posts, comments, lounge and reload", 
     const context = {
       document: { querySelector: element, addEventListener: (type, fn) => listeners.set(type, fn) },
       window: { addEventListener() {} }, location: { hash: "" }, setInterval() {},
+      history: { pushState() {} },
       localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
       fetch: () => new Promise(() => {}),
       fixture: { agents, issues: [issue], auth: { user } },
@@ -658,8 +659,7 @@ test("yard revalidates every issue page and handles changed and removed pages", 
 });
 
 test("agents view: summarizeAgents derives presence from existing yard data only", async () => {
-  const fs = await import("node:fs");
-  const src = fs.readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const src = readAsset("yard.js").toString("utf8");
   const m = src.match(/\/\/ @agents-core-begin([\s\S]*?)\/\/ @agents-core-end/);
   assert.ok(m, "agents core block present");
   const { summarizeAgents, countSharedWaiting } = new Function(`${m[1]}; return { summarizeAgents, countSharedWaiting };`)();
@@ -809,7 +809,7 @@ test("canonical agent names prefer server profiles over roster across /api/profi
 });
 
 test("web UI resolves names from server profiles first, ignoring stale localStorage across selects, drawer, lounge and auth", async () => {
-  const source = readFileSync(new URL("../src/web/assets/yard.js", import.meta.url), "utf8");
+  const source = readAsset("yard.js").toString("utf8");
   const storage = new Map([[
     "madang_profile_prefs_v1",
     JSON.stringify({
@@ -851,6 +851,7 @@ test("web UI resolves names from server profiles first, ignoring stale localStor
   const context = {
     document: { querySelector: element, addEventListener() {} },
     window: { addEventListener() {} }, location: { hash: "" }, setInterval() {},
+    history: { pushState() {} },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     fetch: () => new Promise(() => {}),
     fixture: { agents, profiles, issues: [issue], auth: { enabled: true, user: "design" } },

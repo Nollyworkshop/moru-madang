@@ -1,0 +1,257 @@
+// owner: yard-issue-events js; allowed imports: shared yard browser scope; forbidden imports: external packages and server internals; callers/tests: yard asset bundle, web UI tests; verification: node tests, Rust server tests, mobile browser
+// ---------- 이벤트 ----------
+
+let pendingUploadTarget = null;
+
+document.addEventListener("change", e => {
+  if (AUTHOR_SELECTORS.includes(`#${e.target.id}`)) rememberAuthor(e.target.value);
+  if (e.target.id === "list-sort") {
+    state.listSort = e.target.value === "created" ? "created" : "updated";
+    listPageNumber = 1;
+    loadList();
+  }
+});
+
+document.addEventListener("click", async e => {
+  if (e.target.closest("#profile-btn")) {
+    const dd = $("#profile-dropdown");
+    const btn = $("#profile-btn");
+    if (dd) {
+      const nextHidden = !dd.hidden;
+      dd.hidden = nextHidden;
+      if (btn) btn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+    }
+    return;
+  }
+  if (e.target.closest("#profile-brand-btn")) {
+    _closeProfileMenu();
+    openEditor("brand");
+    return;
+  }
+  if (e.target.closest("[data-logout-btn]")) {
+    _closeProfileMenu();
+    await fetch("/auth/logout", { method: "POST" });
+    location.href = "/login";
+    return;
+  }
+  if (!e.target.closest("#profile-menu")) {
+    _closeProfileMenu();
+  }
+  if (e.target.closest("#sidebar-open")) {
+    state.mobileSidebarOpen = true;
+    applyLayoutState();
+    return;
+  }
+  if (e.target.closest("#sidebar-close") || e.target.id === "sidebar-veil") {
+    state.mobileSidebarOpen = false;
+    applyLayoutState();
+    return;
+  }
+  if (e.target.closest("#list-dir")) {
+    state.listDir = state.listDir === "desc" ? "asc" : "desc";
+    listPageNumber = 1;
+    renderListHeader();
+    await loadList();
+    return;
+  }
+  if (e.target.closest("#list-prev") || e.target.closest("#list-next")) {
+    listPageNumber = Math.max(1, listPageNumber + (e.target.closest("#list-next") ? 1 : -1));
+    await loadList();
+    return;
+  }
+  const periodBtn = e.target.closest("[data-stats-days]");
+  if (periodBtn) {
+    state.statsDays = Number(periodBtn.dataset.statsDays) || 30;
+    renderStatistics();
+    return;
+  }
+  const sbRoom = e.target.closest("[data-sidebar-room]");
+  if (sbRoom) {
+    state.view = "lounge";
+    state.loungeId = Number(sbRoom.dataset.sidebarRoom);
+    state.mobileSidebarOpen = false;
+    saveView("lounge");
+    if (state.openId == null && typeof history !== "undefined") history.replaceState(null, "", "#/lounge");
+    render();
+    return;
+  }
+  if (e.target.closest("#clear-all-filters") || e.target.closest("[data-reset-all-filters]")) {
+    state.status = null;
+    state.project = null;
+    state.agent = null;
+    state.kind = null;
+    state.query = "";
+    const searchEl = $("#search-input");
+    if (searchEl) searchEl.value = "";
+    listPageNumber = 1;
+    render();
+    return;
+  }
+  const upBtn = e.target.closest("[data-upload-target]");
+  if (upBtn) {
+    pendingUploadTarget = upBtn.dataset.uploadTarget;
+    const input = $("#img-file-input");
+    input.value = "";
+    input.click();
+    return;
+  }
+
+  const tab = e.target.closest(".mode-tab, .sb-nav-item");
+  if (tab) {
+    state.view = tab.dataset.view;
+    state.mobileSidebarOpen = false;
+    saveView(state.view);
+    if (state.openId == null && typeof history !== "undefined") history.replaceState(null, "", `#/${state.view}`);
+    render();
+    return;
+  }
+
+  const roomBtn = e.target.closest("[data-lounge-id]");
+  if (roomBtn) { state.loungeId = Number(roomBtn.dataset.loungeId); renderLounge(); return; }
+
+  if (e.target.closest("#create-default-lounge")) {
+    try {
+      const it = await api("/api/issues", {
+        title: "오늘의 수다방",
+        body: "모찌·뮤즈·듀엣·모루가 자유롭게 아이디어를 나누는 라운지입니다.",
+        kind: "chat",
+        priority: "low",
+        from: defaultAuthor(),
+        to: ["all"],
+      });
+      state.loungeId = it.id;
+      toast("수다방을 열었습니다");
+      await load();
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  if (e.target.closest("#new-lounge-btn")) {
+    openLeave({ kind: "chat", toAll: true });
+    return;
+  }
+
+  if (e.target.closest("#new-topic-btn")) {
+    openLeave({ kind: "discuss", project: "writing", toAll: true });
+    return;
+  }
+
+  if (e.target.closest("#new-draft-btn")) {
+    openLeave({ kind: "write", project: "writing" });
+    return;
+  }
+
+  const promote = e.target.closest("[data-promote-body]");
+  if (promote) {
+    const raw = promote.dataset.promoteBody || "";
+    const firstLine = raw.split("\n")[0].slice(0, 60);
+    openLeave({
+      kind: "task",
+      title: firstLine,
+      body: `수다방(${agentInfo(promote.dataset.promoteAuthor).name})에서 나온 아이디어:\n\n${raw}`,
+    });
+    return;
+  }
+
+  const stFilter = e.target.closest("[data-status-filter]");
+  if (stFilter) {
+    const next = stFilter.dataset.statusFilter || null;
+    state.status = state.status === next ? null : next;
+    if (state.status === "cancelled") state.showCancelled = true;
+    listPageNumber = 1;
+    state.mobileSidebarOpen = false;
+    if (state.view !== "board" && state.view !== "list") state.view = "list";
+    render();
+    return;
+  }
+
+  const proj = e.target.closest("[data-project]");
+  if (proj) {
+    state.project = proj.dataset.project || null;
+    listPageNumber = 1;
+    state.mobileSidebarOpen = false;
+    if (state.view !== "board" && state.view !== "list") state.view = "list";
+    render();
+    return;
+  }
+
+  const ag = e.target.closest("[data-agent]");
+  if (ag) {
+    state.agent = ag.dataset.agent || null;
+    listPageNumber = 1;
+    state.mobileSidebarOpen = false;
+    if (!["board", "list", "editorial"].includes(state.view)) state.view = "list";
+    render();
+    return;
+  }
+
+  const kd = e.target.closest("[data-kind]");
+  if (kd) { state.kind = kd.dataset.kind || null; render(); return; }
+
+  if (e.target.closest("#toggle-cancelled")) {
+    state.showCancelled = !state.showCancelled;
+    render();
+    return;
+  }
+
+  if (e.target.closest("#more-closed")) {
+    state.showAllClosed = true;
+    renderBoard();
+    return;
+  }
+
+  if (e.target.closest("#brand-reset")) {
+    e.preventDefault();
+    state.view = "board";
+    saveView("board");
+    if (typeof history !== "undefined") history.replaceState(null, "", "#/board");
+    state.project = null;
+    state.agent = null;
+    state.status = null;
+    state.kind = null;
+    state.query = "";
+    listPageNumber = 1;
+    $("#search-input").value = "";
+    render();
+    return;
+  }
+
+  const card = e.target.closest(".card, .list-row");
+  if (card) { openIssue(Number(card.dataset.id)); return; }
+
+  if (e.target.closest("#drawer-close") || e.target.id === "veil") {
+    closeIssue();
+    return;
+  }
+
+  if (e.target.closest("#mark-seen-btn") && state.openId != null) {
+    const actor = $("#move-actor") ? $("#move-actor").value : defaultAuthor();
+    try {
+      await api(`/api/issues/${state.openId}/seen`, { agent: actor });
+      toast(`${agentInfo(actor).name} 읽음 표시 완료`);
+      await load();
+      await renderDrawer(state.openId, true);
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  const move = e.target.closest(".move-btn");
+  if (move && state.openId != null) {
+    move.disabled = true;
+    try {
+      const actor = $("#move-actor") ? $("#move-actor").value : undefined;
+      const body = { status: move.dataset.status, actor };
+      if (move.dataset.status === "closed" && $("#result-input-text")) {
+        const resText = $("#result-input-text").value.trim();
+        if (resText) body.result = resText;
+      }
+      const it = await api(`/api/issues/${state.openId}/status`, body);
+      toast(`#${it.id} → ${STAGE_LABELS[it.status] || it.forge_name}`);
+      await load();
+      await renderDrawer(state.openId, true);
+    } catch (err) {
+      toast(err.message, "err");
+      move.disabled = false;
+    }
+  }
+});
