@@ -107,7 +107,7 @@ function renderFilters() {
   }
 }
 
-function renderCard(issue) {
+function renderCard(issue, hIdx = buildHierarchyIndex(state.yard?.issues || [])) {
   const t = splitTitle(issue.title);
   const kind = issue.kind || "task";
   const last = issue.comments && issue.comments.length ? issue.comments[issue.comments.length - 1] : null;
@@ -121,8 +121,12 @@ function renderCard(issue) {
   const foot = last
     ? `<div class="card-foot"><span class="card-foot-count">${UI_ICONS.chat} ${issue.comments.length}</span><span class="card-foot-snippet"><b>${esc(agentInfo(last.author).name)}</b> ${esc(lastBody)}</span></div>`
     : "";
+  const parentBar = renderCardParentBar(issue, hIdx);
+  const childrenTray = renderCardChildrenTray(issue, hIdx);
+  const cls = `card${issue.parent_id != null ? " is-child" : ""}${childrenTray ? " has-children" : ""}`;
 
-  return `<button class="card" data-id="${issue.id}" type="button">
+  return `<article class="${cls}" data-id="${issue.id}" tabindex="0" role="button" aria-label="#${issue.id} ${esc(t.text)}">
+    ${parentBar}
     <div class="card-top">
       <span class="issue-no">#${issue.id}</span>
       ${projectPill}${kindPill}${prioPill}${overduePill}${samplePill}
@@ -135,8 +139,9 @@ function renderCard(issue) {
       ${recipientsHtml(issue)}
       ${claimed}
     </div>
+    ${childrenTray}
     ${foot}
-  </button>`;
+  </article>`;
 }
 
 function renderBoard() {
@@ -153,6 +158,7 @@ function renderBoard() {
     return;
   }
 
+  const hIdx = buildHierarchyIndex(state.yard.issues);
   board.innerHTML = stages.map(s => {
     let items = filtered.filter(i => i.status === s.status);
     const total = items.length;
@@ -171,7 +177,7 @@ function renderBoard() {
         <span class="col-count">${total}</span>
       </header>
       <div class="col-cards">
-        ${items.length ? items.map(renderCard).join("") : `<p class="empty-col">항목 없음</p>`}
+        ${items.length ? items.map(it => renderCard(it, hIdx)).join("") : `<p class="empty-col">항목 없음</p>`}
         ${more}
       </div>
     </section>`;
@@ -197,6 +203,7 @@ function renderEditorial() {
       return `<button class="chip ${state.agent === a.id ? "on" : ""}" data-agent="${esc(a.id)}">${agentIconSmall(a)}${esc(a.name)} <span class="chip-count">${cnt}</span></button>`;
     }),
   ].join("");
+  const hIdx = buildHierarchyIndex(state.yard.issues);
   const stages = ["open", "in_progress", "closed"];
   const cols = stages.map(st => {
     const colItems = items.filter(i => i.status === st);
@@ -209,7 +216,7 @@ function renderEditorial() {
         <span class="col-count">${colItems.length}</span>
       </header>
       <div class="col-cards">
-        ${colItems.length ? colItems.map(renderCard).join("") : `<p class="empty-col">항목 없음</p>`}
+        ${colItems.length ? colItems.map(it => renderCard(it, hIdx)).join("") : `<p class="empty-col">항목 없음</p>`}
       </div>
     </section>`;
   }).join("");

@@ -1,0 +1,127 @@
+/* owner: yard-hierarchy css; allowed imports: shared yard CSS cascade; forbidden imports: external packages and server internals; callers/tests: yard asset bundle, web UI tests; verification: node tests, Rust server tests, mobile browser */
+/* Cohesive parent-child (a > b > c) set presentation across Board, List, and Drawer */
+
+.card { position: relative; }
+.card:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.card.is-child { border-left: 3px solid var(--border-strong); }
+.card.is-child:hover { border-left-color: var(--ink); }
+.card.has-children { border-color: var(--border-strong); }
+
+.card-parent-row { display: flex; min-width: 0; }
+.card-parent-bar {
+  position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 5px;
+  max-width: 100%; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface-subtle); color: var(--ink-2); font-size: 11px; line-height: 1.35;
+  cursor: pointer; text-align: left; transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+.card-parent-bar:hover, .card-parent-bar:focus-visible {
+  border-color: var(--ink); background: var(--surface); color: var(--ink);
+}
+.parent-branch-mark { color: var(--ink-3); font-family: var(--mono); font-size: 11px; flex-shrink: 0; }
+.parent-chain-ids { font-family: var(--mono); font-weight: 600; color: var(--ink); flex-shrink: 0; }
+.parent-chain-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+
+.card-children-tray {
+  margin-top: 2px; padding: 8px 9px 7px; border-radius: 7px;
+  background: var(--bg); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.card-children-head { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--ink-3); }
+.card-children-label { font-weight: 600; color: var(--ink-2); flex-shrink: 0; }
+.card-children-meter { flex: 1; height: 3px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.card-children-meter > span { display: block; height: 100%; background: var(--ink); border-radius: 999px; }
+.card-children-count { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink-2); flex-shrink: 0; }
+.card-children-list { display: flex; flex-direction: column; gap: 3px; }
+.card-child-item {
+  position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 4px 6px; border: 1px solid transparent; border-radius: 5px;
+  background: var(--surface); color: var(--ink-2); font-size: 11.5px; text-align: left;
+  cursor: pointer; transition: border-color 0.12s, color 0.12s;
+}
+.card-child-item:hover, .card-child-item:focus-visible { border-color: var(--border-strong); color: var(--ink); }
+.child-row-no { font-family: var(--mono); font-size: 10.5px; font-weight: 600; color: var(--ink-3); flex-shrink: 0; }
+.child-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.child-row-who { font-size: 10.5px; color: var(--ink-3); flex-shrink: 0; }
+.card-child-more { padding: 2px 6px 0; font-size: 11px; color: var(--ink-3); }
+
+/* List View Family Grouping */
+.list-row.is-family-root td:first-child { box-shadow: inset 3px 0 0 var(--ink); }
+.list-row.is-family-child { background: #fafafa; }
+.list-row.is-family-child:hover { background: #f4f4f5; }
+.list-row.is-family-child td:first-child { box-shadow: inset 3px 0 0 var(--border-strong); }
+.list-tree-indent { display: inline-flex; align-items: center; gap: 4px; padding-left: calc(var(--depth, 0) * 18px); flex-shrink: 0; }
+.list-tree-elbow { color: var(--ink-4); font-family: var(--mono); font-size: 12px; line-height: 1; user-select: none; }
+.list-family-toggle {
+  display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0;
+  border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--ink-2);
+  font-size: 11px; cursor: pointer; flex-shrink: 0;
+}
+.list-family-toggle:hover, .list-family-toggle:focus-visible { border-color: var(--ink); color: var(--ink); }
+.list-family-pill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px;
+  background: var(--surface-subtle); border: 1px solid var(--border);
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink-2); flex-shrink: 0;
+}
+.list-parent-crumb {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 190px; padding: 1px 7px;
+  border: 1px solid var(--border); border-radius: 5px; background: var(--surface-subtle);
+  color: var(--ink-2); font-size: 11px; cursor: pointer; flex-shrink: 0;
+}
+.list-parent-crumb:hover, .list-parent-crumb:focus-visible { border-color: var(--ink); color: var(--ink); }
+.list-parent-crumb span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Drawer Lineage Breadcrumb & Sub-ticket Panel */
+.drawer-lineage ol {
+  list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap;
+  align-items: center; gap: 4px; font-size: 12px;
+}
+.drawer-lineage li { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.drawer-lineage li + li::before { content: "›" / ""; color: var(--ink-4); font-size: 13px; margin-right: 2px; }
+.lineage-link {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 210px; padding: 2px 7px;
+  border-radius: 6px; border: 1px solid var(--border); background: var(--bg);
+  color: var(--ink-2); font-size: 11.5px; cursor: pointer; transition: border-color 0.12s, color 0.12s;
+}
+.lineage-link:hover, .lineage-link:focus-visible { border-color: var(--ink); color: var(--ink); position: relative; z-index: 1; }
+.lineage-id { font-family: var(--mono); font-weight: 600; flex-shrink: 0; }
+.lineage-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lineage-current { font-family: var(--mono); font-weight: 700; color: var(--ink); text-decoration: none; padding: 2px 4px; }
+
+.parent-jump-pill {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 8px;
+  border-radius: 6px; border: 1px solid var(--border); background: var(--surface);
+  color: var(--ink); font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.parent-jump-pill:hover, .parent-jump-pill:focus-visible { border-color: var(--ink); }
+
+.drawer-children-box {
+  padding: 12px 14px; background: var(--bg); border: 1px solid var(--border);
+  border-radius: 8px; display: flex; flex-direction: column; gap: 10px;
+}
+.drawer-children-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.drawer-children-head-left { display: flex; align-items: center; gap: 8px; }
+.drawer-children-prog {
+  font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  padding: 1px 7px; border-radius: 999px; background: var(--surface);
+  border: 1px solid var(--border); color: var(--ink-2);
+}
+.drawer-children-bar { height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.drawer-children-bar > span { display: block; height: 100%; background: var(--ink); border-radius: 999px; }
+.drawer-children-list { display: flex; flex-direction: column; gap: 6px; }
+.drawer-child-row {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px;
+  border-radius: 7px; border: 1px solid var(--border); background: var(--surface);
+  color: var(--ink); font-size: 13px; text-align: left; cursor: pointer; transition: border-color 0.12s;
+}
+.drawer-child-row:hover, .drawer-child-row:focus-visible { border-color: var(--ink); }
+.drawer-child-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.drawer-child-who { flex-shrink: 0; }
+.drawer-children-empty { margin: 0; font-size: 12.5px; color: var(--ink-3); }
+.leave-hint {
+  margin: 0; padding: 8px 10px; border-radius: 7px; background: var(--bg);
+  border: 1px solid var(--border); font-size: 12px; color: var(--ink-2); line-height: 1.5;
+}
+
+@media (forced-colors: active) {
+  .lineage-current { text-decoration: underline; }
+}

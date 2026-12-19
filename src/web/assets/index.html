@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>모루 마당</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/yard.css?v=20261219b">
+<link rel="stylesheet" href="/assets/yard.css?v=20261219c">
 </head>
 <body>
 <header class="topbar">
@@ -184,6 +184,14 @@
         <div class="seg-group" id="leave-kind"></div>
       </div>
 
+      <label class="field">
+        <span class="field-label">상위 티켓 <em>(선택 · 파생 작업이면 a &gt; b &gt; c로 묶기)</em></span>
+        <select name="parent_id" id="leave-parent">
+          <option value="">없음 (독립 티켓)</option>
+        </select>
+      </label>
+      <p class="leave-hint">같은 일의 논의·작업은 새 티켓을 열기보다 기존 열린 티켓에 댓글을 달거나 종류(논의 → 작업)를 바꿔 이어 가세요.</p>
+
       <div class="field-grid-2">
         <label class="field">
           <span class="field-label">프로젝트 <em>(선택)</em></span>
@@ -258,6 +266,6 @@
 <input type="file" id="avatar-file-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="/assets/yard.js?v=20261219a"></script>
+<script src="/assets/yard.js?v=20261219c"></script>
 </body>
 </html>

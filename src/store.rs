@@ -8,6 +8,7 @@
 //! 쓰는 동안에는 `<dir>/madang.lock` 잠금 파일을 잡는다. 잠금 파일이
 //! 오래된(죽은 프로세스의) 것이면 지우고 다시 잡는다.
 
+use crate::hierarchy::IssuePatch;
 use crate::model::{
     normalize_recipients, validate_body, validate_project, validate_title, Agent, Comment, Issue,
     Kind, NewIssue, Priority, Status,
@@ -83,6 +84,8 @@ pub struct ListFilter {
     pub priority: Option<Priority>,
     /// 이 프로젝트만 (예: `moru`, `keyflow`)
     pub project: Option<String>,
+    /// 이 상위 티켓의 직접 하위 티켓만
+    pub parent_id: Option<u64>,
 }
 
 /// 마당 저장소가 제공해야 하는 동작.
@@ -99,6 +102,8 @@ pub trait Store {
     fn set_status(&mut self, id: u64, status: Status, actor: Option<Agent>) -> Result<Issue>;
     /// 담당을 `next`에게 넘기거나(`Some`) 내려놓는다(`None`). `actor`는 지금 담당자나 `owner`.
     fn set_claim(&mut self, id: u64, next: Option<Agent>, actor: Agent) -> Result<Issue>;
+    /// 티켓 종류(`kind`)나 상위 티켓 연결(`parent_id`)을 수정한다.
+    fn update_issue(&mut self, id: u64, patch: &IssuePatch, actor: Agent) -> Result<Issue>;
     /// `closed`로 바꿀 때 남기는 결과 요약 + 링크를 적는다.
     fn set_result(&mut self, id: u64, result: &str) -> Result<Issue>;
     /// 읽었다는 표시를 남긴다.
@@ -315,13 +320,16 @@ impl Store for LocalStore {
         let priority = new.priority;
         let due = new.due;
         let from = new.from;
+        let parent_req = new.parent_id;
         self.with_locked_db(|db| {
+            let parent_id = IssuePatch::validate_parent(None, parent_req, &db.issues)?;
             let t = now();
             let issue = Issue {
                 id: db.next_id,
                 title,
                 body,
                 project,
+                parent_id,
                 kind,
                 priority,
                 due,
@@ -359,6 +367,7 @@ impl Store for LocalStore {
                     .as_deref()
                     .map_or(true, |p| i.project.as_deref() == Some(p))
             })
+            .filter(|i| filter.parent_id.map_or(true, |pid| i.parent_id == Some(pid)))
             .filter(|i| {
                 filter
                     .unseen_by
@@ -405,6 +414,16 @@ impl Store for LocalStore {
         self.with_locked_db(|db| {
             let issue = find_mut(db, id)?;
             crate::claim_reassign::apply_claim(issue, next, actor)?;
+            issue.updated_at = now();
+            Ok(issue.clone())
+        })
+    }
+
+    fn update_issue(&mut self, id: u64, patch: &IssuePatch, actor: Agent) -> Result<Issue> {
+        self.with_locked_db(|db| {
+            let snapshot = db.issues.clone();
+            let issue = find_mut(db, id)?;
+            patch.apply(issue, actor, &snapshot)?;
             issue.updated_at = now();
             Ok(issue.clone())
         })

@@ -119,7 +119,13 @@ function renderListHeader() {
   if (dirEl) dirEl.textContent = state.listDir === "desc" ? "최신순 ↓" : "오래된순 ↑";
 }
 
-function renderListRow(issue) {
+function renderListRow(entry) {
+  const issue = entry.issue || entry;
+  const depth = entry.depth || 0;
+  const visibleChildCount = entry.visibleChildCount || 0;
+  const allChildren = entry.allChildren || [];
+  const collapsed = Boolean(entry.collapsed);
+  const hiddenParent = entry.hiddenParent || null;
   const t = splitTitle(issue.title);
   const kind = issue.kind || "task";
   const proj = issue.project ? `<span class="pill pill-project-subtle">${esc(issue.project)}</span>` : `<span class="list-muted">—</span>`;
@@ -128,12 +134,26 @@ function renderListRow(issue) {
   const who = issue.claimed_by
     ? agentPill(issue.claimed_by, "list-ava")
     : `<span class="list-muted">미지정</span>`;
-  return `<tr class="list-row" data-id="${issue.id}" tabindex="0" role="button" aria-label="#${issue.id} ${esc(t.text)}">
+  const prog = allChildren.length ? childProgress(allChildren) : null;
+  const familyPill = prog ? `<span class="list-family-pill" title="하위 티켓 ${prog.total}건 중 ${prog.done}건 완료">하위 ${prog.done}/${prog.total}</span>` : "";
+  const toggleBtn = visibleChildCount > 0
+    ? `<button type="button" class="list-family-toggle" data-toggle-family="${issue.id}" aria-expanded="${collapsed ? "false" : "true"}" title="${collapsed ? "하위 티켓 펼치기" : "하위 티켓 접기"}">${collapsed ? "▸" : "▾"}</button>`
+    : "";
+  const treeLead = depth > 0
+    ? `<span class="list-tree-indent" style="--depth:${depth}"><span class="list-tree-elbow" aria-hidden="true">└</span>${toggleBtn}</span>`
+    : (toggleBtn ? `<span class="list-tree-indent" style="--depth:0">${toggleBtn}</span>` : "");
+  const parentCrumb = hiddenParent
+    ? `<button type="button" class="list-parent-crumb" data-open-issue="${hiddenParent.id}" title="상위 티켓 #${hiddenParent.id} 열기"><span aria-hidden="true">↳</span><span>#${hiddenParent.id} ${esc(shortTitle(hiddenParent.title, 20))}</span></button>`
+    : "";
+  const rowCls = `list-row${depth > 0 ? " is-family-child" : (visibleChildCount > 0 ? " is-family-root" : "")}`;
+
+  return `<tr class="${rowCls}" data-id="${issue.id}" data-depth="${depth}" tabindex="0" role="button" aria-label="#${issue.id} ${esc(t.text)}">
     <td class="col-no"><span class="issue-no">#${issue.id}</span></td>
     <td class="col-title">
       <div class="list-title-cell">
+        ${treeLead}${parentCrumb}
         <span class="list-title-text">${esc(t.text)}</span>
-        ${prio}${kindTag}
+        ${familyPill}${prio}${kindTag}
       </div>
     </td>
     <td class="col-proj">${proj}</td>
@@ -147,10 +167,8 @@ function loadList() {
   if (!state.yard) return;
   const sortKey = state.listSort === "created" ? "created_at" : "updated_at";
   const dir = state.listDir === "asc" ? 1 : -1;
-  const rows = boardIssues()
-    .filter(matchesFilters)
-    .slice()
-    .sort((a, b) => dir * ((a[sortKey] || 0) - (b[sortKey] || 0) || a.id - b.id));
+  const filtered = boardIssues().filter(matchesFilters);
+  const rows = buildFamilyListRows(filtered, state.yard.issues, sortKey, dir);
   const perPage = 25;
   const total = rows.length;
   const totalPages = Math.max(1, Math.ceil(total / perPage));

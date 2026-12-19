@@ -461,3 +461,126 @@ test("web UI design polish: sidebar scope, daily stats chart, lounge comment_cou
   assert.equal(app.state.view, "list");
   assert.match(element("#list-items").innerHTML, /필터 모두 해제/);
 });
+
+test("web UI renders cohesive parent-child sets across board, list tree, and drawer with kind/parent updates", async () => {
+  const source = readAsset("yard.js").toString("utf8");
+  const elements = new Map();
+  const docListeners = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, {
+      value: "", innerHTML: "", textContent: "", hidden: false, disabled: false, open: false,
+      style: { setProperty() {} },
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute() {}, addEventListener() {}, reset() {}, showModal() {}, focus() {},
+    });
+    return elements.get(selector);
+  };
+  const issues = [
+    {
+      id: 291, title: "구글 문서 동기화 버그", body: "루트 본문", project: "moru-madang",
+      parent_id: null, kind: "discuss", priority: "normal", status: "closed", area: "board",
+      from: "duet", to: ["moru"], claimed_by: "moru", comments: [], labels: ["kind:discuss"],
+      next: [], created_at: 100, updated_at: 300, version: "v291",
+    },
+    {
+      id: 294, title: "수정 커밋", body: "중간 본문", project: "moru-madang",
+      parent_id: 291, kind: "task", priority: "normal", status: "closed", area: "board",
+      from: "moru", to: ["moru"], claimed_by: "moru", comments: [], labels: ["kind:task"],
+      next: [], created_at: 110, updated_at: 310, version: "v294",
+    },
+    {
+      id: 297, title: "운영 배포", body: "자식 본문", project: "moru-madang",
+      parent_id: 294, kind: "task", priority: "high", status: "open", area: "board",
+      from: "moru", to: ["moru"], claimed_by: null, comments: [], labels: ["kind:task"],
+      next: [], created_at: 120, updated_at: 320, version: "v297",
+    },
+  ];
+  const calls = [];
+  const context = {
+    document: {
+      querySelector: element,
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      body: { dataset: {} },
+    },
+    window: { addEventListener() {} },
+    location: { hash: "" },
+    history: { state: null, replaceState() {}, pushState() {}, back() {} },
+    setInterval() {}, setTimeout() {}, clearTimeout() {},
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: async (url, opt = {}) => {
+      calls.push({ url, method: opt.method || "GET", body: opt.body ? JSON.parse(opt.body) : null });
+      if (url === "/api/yard") return { ok: true, status: 200, json: async () => context.fixture };
+      const m = String(url).match(/^\/api\/issues\/(\d+)$/);
+      if (m) {
+        const it = issues.find(x => x.id === Number(m[1]));
+        return { ok: true, status: 200, json: async () => it };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+    fixture: {
+      agents: [{ id: "moru", name: "모루", role: "로컬" }, { id: "duet", name: "듀엣", role: "리뷰" }],
+      profiles: { brandName: "모루 마당", brandAvatar: "mo", agents: {} },
+      kinds: [{ id: "task", label: "작업" }, { id: "discuss", label: "논의" }],
+      stages: [
+        { status: "open", forge_name: "맡겨짐" },
+        { status: "in_progress", forge_name: "달굼" },
+        { status: "closed", forge_name: "거둠" },
+      ],
+      issues,
+      summary: { projects: { "moru-madang": 3 }, assignees: { moru: 2, __none__: 1 }, statuses: { open: 1, closed: 2 }, rooms: [] },
+      auth: { enabled: false },
+    },
+  };
+  const app = runInNewContext(
+    `${source}\nstate.yard = fixture; ({ state, renderBoard, loadList, renderDrawer })`,
+    context,
+  );
+
+  // 1) Board renders parent bar (with a > b chain) on #297 and children tray on #291 & #294
+  app.renderBoard();
+  const boardHtml = element("#yard").innerHTML;
+  assert.match(boardHtml, /card is-child/);
+  assert.match(boardHtml, /card-parent-bar" data-open-issue="294"/);
+  assert.match(boardHtml, /#291 › #294/);
+  assert.match(boardHtml, /card-children-tray/);
+  assert.match(boardHtml, /1\/1 완료/);
+
+  // 2) List groups 291 -> 294 -> 297 in family order with depth attributes
+  app.loadList();
+  const listHtml = element("#list-items").innerHTML;
+  const idx291 = listHtml.indexOf('data-id="291"');
+  const idx294 = listHtml.indexOf('data-id="294"');
+  const idx297 = listHtml.indexOf('data-id="297"');
+  assert.ok(idx291 >= 0 && idx291 < idx294 && idx294 < idx297, "a > b > c should render together in tree order");
+  assert.match(listHtml, /data-id="297" data-depth="2"/);
+  assert.match(listHtml, /data-toggle-family="291"/);
+
+  // When parent is filtered out (status=open), #297 shows parent crumb
+  app.state.status = "open";
+  app.loadList();
+  assert.match(element("#list-items").innerHTML, /list-parent-crumb" data-open-issue="294"/);
+  app.state.status = null;
+
+  // 3) Drawer shows breadcrumb lineage, kind switcher, parent selector, and sub-ticket panel
+  app.state.openId = 294;
+  await app.renderDrawer(294, false);
+  const drawerHtml = element("#drawer-body").innerHTML;
+  assert.match(drawerHtml, /<nav class="drawer-lineage" aria-label="상위 티켓 경로">/);
+  assert.match(drawerHtml, /data-open-issue="291"/);
+  assert.match(drawerHtml, /id="drawer-kind-select"/);
+  assert.match(drawerHtml, /id="drawer-parent-select"/);
+  assert.match(drawerHtml, /data-parent-for-new="294"/);
+  assert.match(drawerHtml, /data-open-issue="297"/);
+
+  // 4) Changing kind selector sends PATCH /api/issues/294
+  for (const fn of docListeners.get("change") || []) {
+    await fn({ target: { id: "drawer-kind-select", value: "discuss", disabled: false } });
+  }
+  const patchCall = calls.find(c => c.method === "PATCH" && c.url === "/api/issues/294");
+  assert.ok(patchCall, "expected PATCH /api/issues/294 on kind select change");
+  assert.equal(patchCall.body.kind, "discuss");
+});

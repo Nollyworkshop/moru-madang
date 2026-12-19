@@ -573,6 +573,9 @@ pub struct Issue {
     /// 대상 프로젝트 슬러그 (선택, 예: `moru`, `moru-core`, `keyflow`)
     #[serde(default)]
     pub project: Option<String>,
+    /// 상위 티켓 번호 (선택, a > b > c 연결)
+    #[serde(default)]
+    pub parent_id: Option<u64>,
     /// 일감 종류 (기본 `task`)
     #[serde(default)]
     pub kind: Kind,
@@ -648,6 +651,8 @@ pub struct NewIssue {
     pub body: String,
     /// 대상 프로젝트 슬러그 (선택)
     pub project: Option<String>,
+    /// 상위 티켓 번호 (선택)
+    pub parent_id: Option<u64>,
     pub kind: Kind,
     pub priority: Priority,
     /// 기한 (Unix 초, 선택)

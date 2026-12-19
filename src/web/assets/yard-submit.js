@@ -31,11 +31,13 @@ document.addEventListener("submit", async e => {
     try {
       const dueRaw = f.get("due");
       const projectRaw = (f.get("project") || "").toString().trim();
+      const parentRaw = (f.get("parent_id") || "").toString().trim();
       const kind = f.get("kind") || "task";
       const it = await api("/api/issues", {
         title: f.get("title"),
         body: f.get("body") || "",
         project: projectRaw || undefined,
+        parent_id: parentRaw ? Number(parentRaw) : undefined,
         from: f.get("from"),
         to,
         kind,

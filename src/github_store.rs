@@ -8,6 +8,7 @@
 //!   본문 하단의 보이지 않는 HTML 주석(`<!-- madang: {...} -->`)을 함께 저장해
 //!   GitHub 웹/모바일에서도 깔끔하게 읽히고, 모든 마당 필드가 손실 없이 왕복한다.
 
+use crate::hierarchy::IssuePatch;
 use crate::model::{
     agent_for_github_login, normalize_recipients, parse_due, validate_body, validate_project,
     validate_title, parse_roster_json, Agent, Comment, Issue, Kind, NewIssue, Priority,
@@ -308,11 +309,18 @@ impl Store for GitHubIssueStore {
             Some(p) => Some(validate_project(p).map_err(StoreError::Invalid)?),
             None => None,
         };
+        let parent_id = if new.parent_id.is_some() {
+            let all = self.list_issues(&ListFilter::default())?;
+            IssuePatch::validate_parent(None, new.parent_id, &all)?
+        } else {
+            None
+        };
         let draft = Issue {
             id: 0,
             title: title.clone(),
             body: body.clone(),
             project,
+            parent_id,
             kind: new.kind,
             priority: new.priority,
             due: new.due,
@@ -374,6 +382,7 @@ impl Store for GitHubIssueStore {
                 && project_filter
                     .as_deref()
                     .map_or(true, |p| issue.project.as_deref() == Some(p))
+                && filter.parent_id.map_or(true, |pid| issue.parent_id == Some(pid))
                 && filter
                     .unseen_by
                     .map_or(true, |a| issue.is_addressed_to(a) && !issue.is_seen_by(a))
@@ -412,6 +421,17 @@ impl Store for GitHubIssueStore {
         self.patch_issue(&issue)
     }
 
+    fn update_issue(&mut self, id: u64, patch: &IssuePatch, actor: Agent) -> Result<Issue> {
+        let mut issue = self.get_issue(id)?;
+        let all = if matches!(patch.parent_id, Some(Some(_))) {
+            self.list_issues(&ListFilter::default())?
+        } else {
+            Vec::new()
+        };
+        patch.apply(&mut issue, actor, &all)?;
+        self.patch_issue(&issue)
+    }
+
     fn set_result(&mut self, id: u64, result: &str) -> Result<Issue> {
         let result = validate_body(result, true).map_err(StoreError::Invalid)?;
         let mut issue = self.get_issue(id)?;
@@ -436,6 +456,8 @@ impl Store for GitHubIssueStore {
 struct IssueMeta {
     #[serde(default)]
     project: Option<String>,
+    #[serde(default)]
+    parent_id: Option<u64>,
     #[serde(default)]
     kind: Option<Kind>,
     #[serde(default)]
@@ -463,6 +485,7 @@ impl IssueMeta {
     fn from_issue(i: &Issue) -> Self {
         Self {
             project: i.project.clone(),
+            parent_id: i.parent_id,
             kind: Some(i.kind),
             priority: Some(i.priority),
             due: i.due,
@@ -656,6 +679,7 @@ fn gh_to_issue(gh: GhIssue, comments: Vec<Comment>) -> Issue {
         title: gh.title,
         body: clean_body,
         project,
+        parent_id: meta.parent_id.filter(|id| *id > 0),
         kind: kind.unwrap_or_default(),
         priority: priority.unwrap_or_default(),
         due: meta.due,
@@ -723,6 +747,7 @@ mod tests {
     fn metadata_round_trips_cleanly_without_polluting_body() {
         let meta = IssueMeta {
             project: Some("moru-web".into()),
+            parent_id: Some(42),
             kind: Some(Kind::Write),
             priority: Some(Priority::High),
             due: Some(1_800_000_000),

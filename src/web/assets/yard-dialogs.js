@@ -74,6 +74,9 @@ async function renderDrawer(id, fetchFresh = false) {
   const primaryNext = issue.status === "open" ? "in_progress" : "closed";
 
   const bodyHtml = renderRichText(issue.body);
+  const hIdx = buildHierarchyIndex(state.yard?.issues || []);
+  const lineageHtml = renderDrawerLineage(issue, hIdx);
+  const childrenHtml = renderDrawerChildrenPanel(issue, hIdx);
   const commentsHtml = issue.comments.map(c => `
     <li class="comment-item">
       <div class="comment-head">
@@ -98,6 +101,7 @@ async function renderDrawer(id, fetchFresh = false) {
           <button class="icon-btn" id="drawer-close" type="button" aria-label="닫기">${UI_ICONS.close}</button>
         </div>
       </div>
+      ${lineageHtml}
       <h2>${esc(t.text)}</h2>
     </header>
 
@@ -108,6 +112,8 @@ async function renderDrawer(id, fetchFresh = false) {
           <button type="button" class="btn-ghost drawer-seen-btn" id="mark-seen-btn">읽음 표시</button>
         </div>
         <dl class="meta-grid">
+          <div><dt>종류</dt><dd>${renderDrawerKindSelect(issue)}</dd></div>
+          <div><dt>상위 티켓</dt><dd>${renderDrawerParentMeta(issue, hIdx)}</dd></div>
           <div><dt>프로젝트</dt><dd>${issue.project ? `<span class="meta-plain">${esc(issue.project)}</span>` : `<span class="meta-muted">미지정</span>`}</dd></div>
           <div><dt>우선순위</dt><dd>${issue.priority === "high" ? `<span class="pill pill-prio-high">높음</span>` : esc(issue.priority === "low" ? "낮음" : "보통")}</dd></div>
           <div><dt>작성자</dt><dd>${agentPill(issue.from)}</dd></div>
@@ -120,6 +126,8 @@ async function renderDrawer(id, fetchFresh = false) {
       </div>
 
       <div class="body-box md-body ${bodyHtml ? "" : "empty"}">${bodyHtml || "내용이 없습니다."}</div>
+
+      ${childrenHtml}
 
       ${(issue.unverified || (issue.kind==="task" && issue.status==="closed" && issue.result?.evidence?.verdict!=="passed")) ? `<div class="unverified-badge" role="status">${UI_ICONS.alert}<span>검증 안 됨</span></div>` : ""}
       ${issue.result ? `<div><h3 class="sec-title">결과</h3><div class="result-box md-body">${renderRichText(issue.result.summary ?? issue.result)}</div></div>` : ""}
@@ -186,6 +194,11 @@ function openLeave(prefill = {}) {
     }).join("");
 
   $("#leave-form").reset();
+  const parentSel = $("#leave-parent");
+  if (parentSel) {
+    parentSel.innerHTML = parentOptionsHtml(null, prefill.parentId ?? null);
+    if (prefill.parentId != null) parentSel.value = String(prefill.parentId);
+  }
   if (prefill.project || state.project) {
     $("#leave-form [name=project]").value = prefill.project || state.project;
   }

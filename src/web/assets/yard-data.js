@@ -80,18 +80,18 @@ const pendingReads = new Map();
 const detailCache = new Map();
 let listPageNumber = 1;
 
-async function api(path, body) {
+async function api(path, body, method = "POST") {
   if (body !== undefined) {
     detailCache.clear();
-    return requestApi(path, body);
+    return requestApi(path, body, method);
   }
   if (pendingReads.has(path)) return pendingReads.get(path);
   const read = requestApi(path).finally(() => pendingReads.delete(path));
   pendingReads.set(path, read);
   return read;
-  async function requestApi(path, body) {
+  async function requestApi(path, body, method = "POST") {
   const opt = body === undefined ? {} : {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   };

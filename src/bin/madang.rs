@@ -74,6 +74,9 @@ enum Command {
         /// 대상 프로젝트 슬러그 (예: moru, moru-core, keyflow, moru-web)
         #[arg(short, long)]
         project: Option<String>,
+        /// 상위 티켓 번호 (a > b > c 연결)
+        #[arg(long)]
+        parent: Option<u64>,
         /// 일감 종류 (task, discuss, write, question, fyi)
         #[arg(long, default_value = "task")]
         kind: Kind,
@@ -279,6 +282,7 @@ fn run<S: Store>(cli: &Cli, store: &mut S) -> Result<(), String> {
             to,
             body,
             project,
+            parent,
             kind,
             priority,
             due,
@@ -292,6 +296,7 @@ fn run<S: Store>(cli: &Cli, store: &mut S) -> Result<(), String> {
                     title: title.clone(),
                     body: body.clone(),
                     project: project.clone(),
+                    parent_id: *parent,
                     kind: *kind,
                     priority: *priority,
                     due,
@@ -330,6 +335,7 @@ fn run<S: Store>(cli: &Cli, store: &mut S) -> Result<(), String> {
                 kind: *kind,
                 priority: *priority,
                 project: project.clone(),
+                parent_id: None,
                 unseen_by: if *unseen { *to } else { None },
             };
             let mut issues = store.list_issues(&filter).map_err(|e| e.to_string())?;

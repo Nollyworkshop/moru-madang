@@ -18,6 +18,7 @@
 //! - [`web`]: 마당을 웹으로 보여 주는 HTTP 서버 (axum)
 
 pub mod github_store;
+pub mod hierarchy;
 pub mod model;
 pub mod roster;
 pub mod seed;
@@ -29,6 +30,7 @@ mod claim_rules;
 
 pub use area::Area;
 pub use github_store::{resolve_github_token, validate_repo, GitHubIssueStore};
+pub use hierarchy::IssuePatch;
 pub use model::{
     agent_for_github_login, parse_due, register_roster, validate_project, Agent, Comment, Issue,
     Kind, NewIssue, Priority, RosterEntry, Status,

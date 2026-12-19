@@ -34,6 +34,7 @@ fn new_issue(title: &str, from: Agent, to: &[Agent]) -> NewIssue {
         title: title.into(),
         body: "본문".into(),
         project: None,
+        parent_id: None,
         kind: Kind::Task,
         priority: Priority::Normal,
         due: None,

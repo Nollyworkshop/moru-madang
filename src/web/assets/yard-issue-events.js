@@ -10,6 +10,26 @@ document.addEventListener("change", async e => {
     if (!await changeClaim(select.value)) { select.disabled = false; select.value = ""; }
     return;
   }
+  if (e.target.id === "drawer-kind-select" && state.openId != null) {
+    const select = e.target;
+    select.disabled = true;
+    if (!await updateIssueMeta({ kind: select.value }, `종류 → ${KIND_LABELS[select.value] || select.value}`)) {
+      select.disabled = false;
+      await renderDrawer(state.openId, false);
+    }
+    return;
+  }
+  if (e.target.id === "drawer-parent-select" && state.openId != null) {
+    const select = e.target;
+    const nextParent = select.value ? Number(select.value) : null;
+    select.disabled = true;
+    const msg = nextParent ? `상위 티켓 → #${nextParent}` : "상위 티켓 연결을 해제했습니다";
+    if (!await updateIssueMeta({ parent_id: nextParent }, msg)) {
+      select.disabled = false;
+      await renderDrawer(state.openId, false);
+    }
+    return;
+  }
   if (AUTHOR_SELECTORS.includes(`#${e.target.id}`)) rememberAuthor(e.target.value);
   if (e.target.id === "list-sort") {
     state.listSort = e.target.value === "created" ? "created" : "updated";
@@ -222,6 +242,35 @@ document.addEventListener("click", async e => {
     return;
   }
 
+  const toggleFam = e.target.closest("[data-toggle-family]");
+  if (toggleFam) {
+    e.stopPropagation();
+    const fid = Number(toggleFam.dataset.toggleFamily);
+    if (collapsedFamilies.has(fid)) collapsedFamilies.delete(fid);
+    else collapsedFamilies.add(fid);
+    loadList();
+    return;
+  }
+
+  const jumpBtn = e.target.closest("[data-open-issue]");
+  if (jumpBtn) {
+    e.stopPropagation();
+    openIssue(Number(jumpBtn.dataset.openIssue));
+    return;
+  }
+
+  const addSubBtn = e.target.closest("[data-parent-for-new]");
+  if (addSubBtn) {
+    const pid = Number(addSubBtn.dataset.parentForNew);
+    const parentIssue = state.yard?.issues.find(i => i.id === pid);
+    openLeave({
+      kind: "task",
+      parentId: pid,
+      project: parentIssue?.project || undefined,
+    });
+    return;
+  }
+
   const card = e.target.closest(".card, .list-row");
   if (card) { openIssue(Number(card.dataset.id)); return; }
 
@@ -275,6 +324,21 @@ async function changeClaim(next) {
   try {
     await api(`/api/issues/${id}/claim`, { claimed_by: next, actor });
     toast(next ? `#${id} 담당 → ${agentInfo(next).name}` : `#${id} 담당을 내려놓았습니다`);
+    await load();
+    await renderDrawer(id, true);
+    return true;
+  } catch (err) {
+    toast(err.message, "err");
+    return false;
+  }
+}
+
+async function updateIssueMeta(patch, okMessage) {
+  const id = state.openId;
+  const actor = $("#move-actor") ? $("#move-actor").value : defaultAuthor();
+  try {
+    await api(`/api/issues/${id}`, { ...patch, actor }, "PATCH");
+    toast(`#${id} ${okMessage}`);
     await load();
     await renderDrawer(id, true);
     return true;

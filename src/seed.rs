@@ -136,6 +136,7 @@ pub fn seed_if_empty<S: Store>(store: &mut S) -> Result<usize> {
             title: format!("{SAMPLE_PREFIX} {}", s.title),
             body: format!("{}\n\n{SAMPLE_NOTE}", s.body),
             project: s.project.map(str::to_string),
+            parent_id: None,
             kind: s.kind,
             priority: s.priority,
             due: None,

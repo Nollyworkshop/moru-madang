@@ -17,6 +17,7 @@
 pub mod auth;
 
 use crate::area::Area;
+use crate::hierarchy::IssuePatch;
 use crate::model::{Agent, Issue, Kind, NewIssue, Priority, Status};
 use crate::store::{ListFilter, Store, StoreError};
 use auth::{AuthConfig, AuthManager};
@@ -43,6 +44,7 @@ const YARD_CSS: &str = concat!(
     include_str!("assets/yard-shell.css"),
     include_str!("assets/yard-sidebar.css"),
     include_str!("assets/yard-list.css"),
+    include_str!("assets/yard-hierarchy.css"),
     include_str!("assets/yard-statistics.css"),
     include_str!("assets/yard-mobile.css")
 );
@@ -51,6 +53,7 @@ const YARD_JS: &str = concat!(
     include_str!("assets/yard-rich-text.js"),
     include_str!("assets/yard-profiles.js"),
     include_str!("assets/yard-data.js"),
+    include_str!("assets/yard-hierarchy.js"),
     include_str!("assets/yard-navigation.js"),
     include_str!("assets/yard-statistics.js"),
     include_str!("assets/yard-board.js"),
@@ -131,7 +134,7 @@ pub fn router_with_options(store: SharedStore, source: SourceInfo, auth: AuthCon
         .route("/favicon.svg", get(favicon))
         .route("/api/yard", get(yard))
         .route("/api/issues", post(create_issue))
-        .route("/api/issues/{id}", get(get_issue))
+        .route("/api/issues/{id}", get(get_issue).patch(update_issue))
         .route("/api/issues/{id}/notes", post(add_note))
         .route("/api/issues/{id}/status", post(set_status))
         .route("/api/issues/{id}/claim", post(set_claim))
@@ -202,6 +205,10 @@ pub struct IssueView {
     pub labels: Vec<String>,
     /// 지금 상태에서 갈 수 있는 상태들
     pub next: Vec<NextStep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ancestors: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub children: Option<Vec<serde_json::Value>>,
 }
 
 pub fn issue_view(issue: Issue) -> IssueView {
@@ -224,8 +231,41 @@ pub fn issue_view(issue: Issue) -> IssueView {
         forge_name: issue.status.forge_name(),
         labels: issue.labels(),
         next,
+        ancestors: None,
+        children: None,
         issue,
     }
+}
+
+fn issue_view_with_hierarchy(issue: Issue, all: &[Issue]) -> IssueView {
+    let by_id: std::collections::HashMap<u64, &Issue> = all.iter().map(|i| (i.id, i)).collect();
+    let mut ancestors = Vec::new();
+    let mut seen = std::collections::HashSet::from([issue.id]);
+    let mut cur = issue.parent_id;
+    while let Some(pid) = cur {
+        if !seen.insert(pid) || ancestors.len() > IssuePatch::MAX_DEPTH {
+            break;
+        }
+        let Some(p) = by_id.get(&pid) else { break };
+        ancestors.push(serde_json::json!({
+            "id": p.id, "title": p.title, "status": p.status, "kind": p.kind
+        }));
+        cur = p.parent_id;
+    }
+    ancestors.reverse();
+    let mut child_refs: Vec<&Issue> = all.iter().filter(|i| i.parent_id == Some(issue.id)).collect();
+    child_refs.sort_by_key(|c| c.id);
+    let children = child_refs
+        .into_iter()
+        .map(|i| serde_json::json!({
+            "id": i.id, "title": i.title, "status": i.status, "kind": i.kind,
+            "claimed_by": i.claimed_by, "parent_id": i.parent_id
+        }))
+        .collect();
+    let mut view = issue_view(issue);
+    view.ancestors = Some(ancestors);
+    view.children = Some(children);
+    view
 }
 
 #[derive(Serialize)]
@@ -487,7 +527,51 @@ async fn get_issue(
     Path(id): Path<u64>,
 ) -> ApiResult<IssueView> {
     require_auth(&state, &headers)?;
-    Ok(Json(issue_view(lock(&state.store).get_issue(id)?)))
+    let store = lock(&state.store);
+    let issue = store.get_issue(id)?;
+    let all = store.list_issues(&ListFilter::default()).unwrap_or_default();
+    Ok(Json(issue_view_with_hierarchy(issue, &all)))
+}
+
+async fn update_issue(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    req: Result<Json<serde_json::Value>, JsonRejection>,
+) -> ApiResult<IssueView> {
+    let caller = require_auth(&state, &headers)?;
+    let Json(req) = req?;
+    let actor = match (caller.agent, req.get("actor").and_then(|v| v.as_str())) {
+        (Some(a), _) => a,
+        (None, Some(a)) => Agent::parse_known(a).map_err(bad)?,
+        (None, None) => Agent::Owner,
+    };
+    let kind = match req.get("kind") {
+        Some(serde_json::Value::String(s)) => Some(s.parse::<Kind>().map_err(bad)?),
+        Some(serde_json::Value::Null) | None => None,
+        Some(_) => return Err(bad("kind는 문자열이어야 합니다".into())),
+    };
+    let parent_raw = req.get("parent_id").or_else(|| req.get("parent"));
+    let parent_id = match parent_raw {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(serde_json::Value::String(s)) if s.trim().is_empty() => Some(None),
+        Some(serde_json::Value::Number(n)) => {
+            let pid = n.as_u64().filter(|v| *v > 0).ok_or_else(|| bad("상위 티켓 번호(parent_id)는 1 이상의 정수여야 합니다".into()))?;
+            Some(Some(pid))
+        }
+        Some(serde_json::Value::String(s)) => {
+            let pid = s.trim().parse::<u64>().ok().filter(|v| *v > 0).ok_or_else(|| bad("상위 티켓 번호(parent_id)는 1 이상의 정수여야 합니다".into()))?;
+            Some(Some(pid))
+        }
+        Some(_) => return Err(bad("상위 티켓 번호(parent_id)는 1 이상의 정수 또는 null이어야 합니다".into())),
+    };
+    let patch = IssuePatch { kind, parent_id };
+    let mut store = lock(&state.store);
+    check_version(&headers, store.as_ref(), id)?;
+    let updated = store.update_issue(id, &patch, actor)?;
+    let all = store.list_issues(&ListFilter::default()).unwrap_or_default();
+    Ok(Json(issue_view_with_hierarchy(updated, &all)))
 }
 
 #[derive(Deserialize)]
@@ -497,6 +581,8 @@ pub struct CreateReq {
     pub body: String,
     #[serde(default)]
     pub project: Option<String>,
+    #[serde(default, alias = "parent")]
+    pub parent_id: Option<u64>,
     #[serde(default)]
     pub from: Option<String>,
     #[serde(default)]
@@ -549,6 +635,7 @@ async fn create_issue(
         title: req.title,
         body: req.body,
         project: req.project,
+        parent_id: req.parent_id,
         kind,
         priority,
         due,

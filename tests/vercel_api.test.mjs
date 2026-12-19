@@ -184,7 +184,7 @@ test("remote MCP endpoint enforces auth and responds to initialize and tools/lis
   );
   assert.equal(r2.statusCode, 200);
   const toolsRes = JSON.parse(r2.body);
-  assert.equal(toolsRes.result.tools.length, 9);
+  assert.equal(toolsRes.result.tools.length, 10);
   assert.equal(toolsRes.result.tools[0].name, "madang_list");
 
   delete process.env.MADANG_AGENT_TOKENS;
@@ -272,7 +272,7 @@ test("Claude custom connector: path token (legacy mode), session id, batch, list
   });
   assert.match(sse.headers["content-type"], /text\/event-stream/);
   assert.match(sse.body, /^event: message\ndata: \{.*\}\n\n$/s);
-  assert.equal(JSON.parse(sse.body.split("data: ")[1]).result.tools.length, 9);
+  assert.equal(JSON.parse(sse.body.split("data: ")[1]).result.tools.length, 10);
 
   // GET -> 405 with Allow; DELETE -> 204; OPTIONS -> 204 with CORS headers
   const get = await call({ method: "GET", url: base });
@@ -885,4 +885,174 @@ test("web UI resolves names from server profiles first, ignoring stale localStor
   assert.match(element("#lounge").innerHTML, /글리 \(자연스럽게 읽히는 글 쓰는 애\)/);
   assert.doesNotMatch(element("#lounge").innerHTML, /디자인팀/);
   assert.doesNotMatch(element("#lounge").innerHTML, />geuli \(/);
+});
+
+test("parent-child linking (a > b > c), kind conversion, MCP madang_update, and cycle/depth/auth rejection", async () => {
+  process.env.MADANG_TOKEN_SECRET = "hierarchy-test-secret";
+  process.env.MADANG_GITHUB_REPO = "taehwandev/madang";
+  process.env.GITHUB_TOKEN = "ghp_mock";
+  process.env.MADANG_LEGACY_TOKENS = "1";
+  process.env.MADANG_AGENT_TOKENS = "duet:tok-duet,moru:tok-moru,bird:tok-bird";
+  delete process.env.MADANG_PASSCODE;
+  clearAuthStateCache();
+  clearYardCaches();
+
+  const issues = [];
+  const files = new Map([
+    ["madang-auth.json", { sha: "auth-sha", content: Buffer.from(JSON.stringify({ roster: { duet: { name: "Duet" }, bird: { name: "Bird" } } })).toString("base64") }],
+  ]);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (u, opts = {}) => {
+    const urlStr = String(u);
+    const method = (opts.method || "GET").toUpperCase();
+    const mFile = urlStr.match(/\/contents\/(.+?)(\?.*)?$/);
+    if (mFile) {
+      const p = mFile[1];
+      if (method === "GET") {
+        const entry = files.get(p);
+        if (!entry) return { ok: false, status: 404, text: async () => "not found", json: async () => ({}) };
+        return { ok: true, status: 200, json: async () => entry };
+      }
+      if (method === "PUT") {
+        const parsed = JSON.parse(opts.body);
+        const nextSha = `sha-${Date.now()}-${Math.random()}`;
+        files.set(p, { sha: nextSha, content: parsed.content });
+        return { ok: true, status: 200, json: async () => ({ content: { sha: nextSha } }) };
+      }
+    }
+    if (urlStr.includes("/labels") && method === "POST") {
+      return { ok: true, status: 201, json: async () => ({}) };
+    }
+    const mComments = urlStr.match(/\/issues\/(\d+)\/comments/);
+    if (mComments) {
+      return { ok: true, status: 200, json: async () => [] };
+    }
+    const mIssue = urlStr.match(/\/issues\/(\d+)$/);
+    if (mIssue) {
+      const id = Number(mIssue[1]);
+      const found = issues.find(i => i.number === id);
+      if (!found) return { ok: false, status: 404, text: async () => "not found", json: async () => ({}) };
+      if (method === "GET") return { ok: true, status: 200, json: async () => found };
+      if (method === "PATCH") {
+        const patch = JSON.parse(opts.body);
+        if (patch.body !== undefined) found.body = patch.body;
+        if (patch.labels) found.labels = patch.labels.map(name => ({ name }));
+        if (patch.state) found.state = patch.state;
+        found.updated_at = new Date().toISOString();
+        return { ok: true, status: 200, json: async () => found };
+      }
+    }
+    if (urlStr.includes("/issues") && method === "POST") {
+      const body = JSON.parse(opts.body);
+      const num = issues.length + 1;
+      const now = new Date().toISOString();
+      const created = {
+        number: num,
+        title: body.title,
+        body: body.body,
+        state: "open",
+        labels: (body.labels || []).map(name => ({ name })),
+        comments: 0,
+        created_at: now,
+        updated_at: now,
+        closed_at: null,
+        html_url: `https://github.com/taehwandev/madang/issues/${num}`,
+      };
+      issues.push(created);
+      return { ok: true, status: 201, json: async () => created };
+    }
+    if (urlStr.includes("/issues?state=all") && method === "GET") {
+      return { ok: true, status: 200, headers: new Map(), json: async () => [...issues].reverse() };
+    }
+    throw new Error(`Unexpected fetch ${method} ${urlStr}`);
+  };
+
+  try {
+    const authDuet = { authorization: "Bearer tok-duet" };
+    const authMoru = { authorization: "Bearer tok-moru" };
+    const authBird = { authorization: "Bearer tok-bird" };
+
+    // Create a > b > c chain via HTTP + MCP
+    const rA = await call({ method: "POST", url: "/api/issues", headers: authDuet, body: { title: "루트 조사", to: ["moru"], kind: "discuss", project: "moru-madang" } });
+    assert.equal(rA.statusCode, 201, rA.body);
+    const a = JSON.parse(rA.body);
+    assert.equal(a.parent_id, null);
+
+    // Create b with parent alias via MCP madang_create
+    const rB = await call({
+      method: "POST",
+      url: "/api/mcp",
+      headers: authDuet,
+      body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "madang_create", arguments: { title: "중간 설계", to: ["moru"], kind: "discuss", parent: a.id } } },
+    });
+    const bPayload = JSON.parse(JSON.parse(rB.body).result.content[0].text);
+    assert.equal(bPayload.parent_id, a.id);
+
+    // Create c under b
+    const rC = await call({ method: "POST", url: "/api/issues", headers: authMoru, body: { title: "최종 구현", to: ["moru"], parent_id: bPayload.id } });
+    assert.equal(rC.statusCode, 201, rC.body);
+    const c = JSON.parse(rC.body);
+    assert.equal(c.parent_id, bPayload.id);
+
+    // GET /api/issues/3 includes ancestors [a, b] and GET /api/issues/1 includes children [b]
+    const getC = JSON.parse((await call({ method: "GET", url: `/api/issues/${c.id}`, headers: authMoru })).body);
+    assert.deepEqual(getC.ancestors.map(x => x.id), [a.id, bPayload.id]);
+    assert.deepEqual(getC.children, []);
+
+    const getA = JSON.parse((await call({ method: "GET", url: `/api/issues/${a.id}`, headers: authMoru })).body);
+    assert.deepEqual(getA.ancestors, []);
+    assert.deepEqual(getA.children.map(x => x.id), [bPayload.id]);
+
+    // Filter madang_list by parent_id and verify compact ancestors summary on child rows
+    const listChildren = await call({ method: "GET", url: `/api/issues?parent_id=${a.id}&all_recipients=true`, headers: authMoru });
+    const listChildrenBody = JSON.parse(listChildren.body);
+    assert.deepEqual(listChildrenBody.issues.map(x => x.id), [bPayload.id]);
+    assert.equal(listChildrenBody.issues[0].child_count, 1);
+    assert.deepEqual(listChildrenBody.issues[0].ancestors, [{ id: a.id, title: "루트 조사", status: "open" }]);
+
+    const listGrandchild = await call({ method: "GET", url: `/api/issues?parent_id=${bPayload.id}&all_recipients=true`, headers: authMoru });
+    const listGrandchildBody = JSON.parse(listGrandchild.body);
+    assert.deepEqual(listGrandchildBody.issues[0].ancestors.map(x => x.id), [a.id, bPayload.id]);
+
+    // PATCH /api/issues/2 converts discuss -> task by recipient moru
+    const patchB = await call({ method: "PATCH", url: `/api/issues/${bPayload.id}`, headers: authMoru, body: { kind: "task" } });
+    assert.equal(patchB.statusCode, 200, patchB.body);
+    const patchedB = JSON.parse(patchB.body);
+    assert.equal(patchedB.kind, "task");
+    assert.ok(patchedB.labels.includes("kind:task"));
+    assert.ok(!patchedB.labels.includes("kind:discuss"));
+
+    // Negative controls: unauthorized bird (403), self-parent (400), cycle a -> c (400), missing parent (404)
+    const denied = await call({ method: "PATCH", url: `/api/issues/${bPayload.id}`, headers: authBird, body: { kind: "fyi" } });
+    assert.equal(denied.statusCode, 403);
+
+    const selfLink = await call({ method: "PATCH", url: `/api/issues/${a.id}`, headers: authDuet, body: { parent_id: a.id } });
+    assert.equal(selfLink.statusCode, 400);
+
+    const cycleLink = await call({ method: "PATCH", url: `/api/issues/${a.id}`, headers: authDuet, body: { parent_id: c.id } });
+    assert.equal(cycleLink.statusCode, 400);
+
+    const missingParent = await call({ method: "POST", url: "/api/issues", headers: authDuet, body: { title: "없는 부모", to: ["moru"], parent_id: 999 } });
+    assert.equal(missingParent.statusCode, 404);
+
+    // MCP madang_update unlinks parent_id -> null
+    const unlinkC = await call({
+      method: "POST",
+      url: "/api/mcp",
+      headers: authMoru,
+      body: { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "madang_update", arguments: { id: c.id, parent_id: null } } },
+    });
+    const unlinkRes = JSON.parse(unlinkC.body).result;
+    assert.equal(unlinkRes.isError, false);
+    assert.equal(JSON.parse(unlinkRes.content[0].text).parent_id, null);
+  } finally {
+    globalThis.fetch = origFetch;
+    delete process.env.MADANG_TOKEN_SECRET;
+    delete process.env.MADANG_GITHUB_REPO;
+    delete process.env.GITHUB_TOKEN;
+    delete process.env.MADANG_LEGACY_TOKENS;
+    delete process.env.MADANG_AGENT_TOKENS;
+    clearAuthStateCache();
+    clearYardCaches();
+  }
 });

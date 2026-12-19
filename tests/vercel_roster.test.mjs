@@ -355,7 +355,7 @@ test("HQ golden result, versioned writes, receipts, pagination and every adverti
   assert.equal((await api("issues?request_id=req&include_closed=true")).issues.length,1);
   const rpc=async (method,params)=> (await api("mcp",{jsonrpc:"2.0",id:1,method,params})).result;
   const cases={
-    madang_create:{title:"tool",to:["duet"]},madang_list:{},madang_get:{id:1},
+    madang_create:{title:"tool",to:["duet"]},madang_update:{id:2,kind:"task",parent_id:1},madang_list:{},madang_get:{id:1},
     madang_claim:{id:2,claimed_by:null},madang_seen:{id:1},madang_comment:{id:1,body:"note"},madang_status:{id:2,status:"in_progress"},
     madang_set_profile:{avatar:"ok"},madang_upload_image:{content_type:"image/png",data_base64:"iVBORw0KGgo="}
   };

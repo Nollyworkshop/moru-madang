@@ -8,9 +8,9 @@ const countBy = (rows, key) => {
 };
 
 function compactRow(i) {
-  const { id, title, project, status, kind, priority, due, from, to, claimed_by,
+  const { id, title, project, parent_id, status, kind, priority, due, from, to, claimed_by,
     updated_at, created_at, comment_count, labels, version } = i;
-  return { id, title, project, status, kind, priority, due, from, to, claimed_by,
+  return { id, title, project, parent_id: parent_id ?? null, status, kind, priority, due, from, to, claimed_by,
     updated_at, created_at, comment_count, labels, version };
 }
 

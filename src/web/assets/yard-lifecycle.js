@@ -56,7 +56,7 @@ document.addEventListener("keydown", e => {
     openEditor(e.target.dataset.editAgent);
     return;
   }
-  if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches(".list-row")) {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches(".list-row, .card")) {
     e.preventDefault();
     openIssue(Number(e.target.dataset.id));
     return;

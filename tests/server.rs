@@ -287,3 +287,54 @@ async fn claim_can_be_handed_over_and_released_only_by_claimant_or_owner() {
     assert!(!it["labels"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().starts_with("claimed:")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn parent_child_hierarchy_and_kind_update_work_via_http() {
+    let dir = temp_dir("hierarchy");
+    let app = web::router_with_options(
+        web::shared(LocalStore::new(&dir)),
+        Default::default(),
+        web::auth::AuthConfig { local_dev: true, ..Default::default() },
+    );
+    let (s, a, _) = call(&app, "POST", "/api/issues", Some(json!({
+        "title": "상위 논의", "from": "duet", "to": ["moru"], "kind": "discuss"
+    }))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let a_id = a["id"].as_u64().unwrap();
+
+    let (s, b, _) = call(&app, "POST", "/api/issues", Some(json!({
+        "title": "하위 작업", "from": "moru", "to": ["moru"], "parent_id": a_id
+    }))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let b_id = b["id"].as_u64().unwrap();
+    assert_eq!(b["parent_id"], a_id);
+
+    // GET parent includes children; GET child includes ancestors
+    let (s, parent_view, _) = call(&app, "GET", &format!("/api/issues/{a_id}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(parent_view["children"][0]["id"], b_id);
+
+    let (s, child_view, _) = call(&app, "GET", &format!("/api/issues/{b_id}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(child_view["ancestors"][0]["id"], a_id);
+
+    // PATCH converts discuss -> task
+    let (s, updated, text) = call(&app, "PATCH", &format!("/api/issues/{a_id}"), Some(json!({
+        "kind": "task", "actor": "moru"
+    }))).await;
+    assert_eq!(s, StatusCode::OK, "{text}");
+    assert_eq!(updated["kind"], "task");
+
+    // Negative controls: cycle (400), forbidden unrelated actor (403)
+    let (s, _, _) = call(&app, "PATCH", &format!("/api/issues/{a_id}"), Some(json!({
+        "parent_id": b_id, "actor": "duet"
+    }))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let (s, _, _) = call(&app, "PATCH", &format!("/api/issues/{a_id}"), Some(json!({
+        "kind": "fyi", "actor": "muse"
+    }))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

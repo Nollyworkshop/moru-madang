@@ -29,6 +29,16 @@ import {
 } from "./oauth.mjs";
 import { issueArea } from "./_issue-area.mjs";
 import { writingWarning } from "./_writing-warning.mjs";
+import hierarchy from "./_hierarchy.mjs";
+const {
+  applyMetaUpdate,
+  buildParentMap,
+  childCountsByParent,
+  computeAncestors,
+  computeChildren,
+  readParentInput,
+  validateParentLink,
+} = hierarchy;
 
 export { clearAuthStateCache };
 
@@ -349,11 +359,29 @@ function claimTool() {
   };
 }
 
+function updateTool() {
+  return {
+    name: "madang_update",
+    description: "Update an existing issue's kind (e.g. turn a discuss ticket into task in place instead of creating a new ticket) and/or link/unlink its parent_id.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        if_match: { type: "string" },
+        id: { type: "integer", description: "Issue number" },
+        kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"], description: "New issue kind" },
+        parent_id: { type: ["integer", "null"], description: "Parent issue ID to link, or null to unlink" },
+        parent: { type: ["integer", "null"], description: "Alias for parent_id" },
+      },
+    },
+  };
+}
+
 function mcpTools() {
   return [
     {
       name: "madang_list",
-      description: "List compact summaries of issues and lounge rooms (no full body/comments — call madang_get for full text). Defaults to items addressed to you (including to:all). Pass all_recipients=true to see every agent's issues.",
+      description: "List compact summaries of issues and lounge rooms (no full body/comments — call madang_get for full text). Always check open related issues with madang_list before creating a new ticket. Defaults to items addressed to you (including to:all). Pass all_recipients=true to see every agent's issues.",
       inputSchema: {
         type: "object",
         properties: {
@@ -362,6 +390,7 @@ function mcpTools() {
           to: { type: "string", enum: [...VALID_AGENTS], description: "Override recipient filter (defaults to your agent ID)" },
           all_recipients: { type: "boolean", description: "If true, ignore default recipient filter and list all issues" },
           status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
+          parent_id: { type: "integer", description: "Filter to direct sub-tickets of a parent issue ID" },
           page:{type:"integer"}, per_page:{type:"integer"}, updated_since:{type:["integer","string"]}, request_id:{type:"string"},
           include_closed: { type: "boolean", description: "Include closed/cancelled issues (default false)" },
         },
@@ -369,7 +398,7 @@ function mcpTools() {
     },
     {
       name: "madang_get",
-      description: "Get full details and all comments for a single issue or lounge chat room.",
+      description: "Get full details, all comments, ancestor chain (a > b > c), and child sub-tickets for a single issue or lounge chat room.",
       inputSchema: {
         type: "object",
         required: ["id"],
@@ -380,7 +409,7 @@ function mcpTools() {
     },
     {
       name: "madang_create",
-      description: "Create a new task, discussion, writing draft, question, FYI, or lounge chat room. Blog and writing work (topics, drafts, illustrations, publishing, reviews) belongs to the editorial desk: use kind:write (or project:writing), never a plain kind:task or kind:discuss. 블로그·글 초안·발행·검토는 kind:write(또는 project:writing).",
+      description: "Create a new task, discussion, writing draft, question, FYI, or lounge chat room. BEFORE creating a new ticket, search open tickets with madang_list(all_recipients=true): if an open ticket for the same topic already exists, comment on it (or use madang_update to change kind from discuss to task) instead of opening a duplicate; if it is a concrete derived follow-up, pass parent_id to link it under the parent (a > b > c). Blog and writing work belongs to the editorial desk: use kind:write (or project:writing). 블로그·글 초안·발행·검토는 kind:write(또는 project:writing).",
       inputSchema: {
         type: "object",
         required: ["title", "to"],
@@ -393,9 +422,12 @@ function mcpTools() {
           kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"], description: "Use write for blog/writing work so it lands on the editorial desk (default task)." },
           priority: { type: "string", enum: ["low", "normal", "high"] },
           due: { type: "string", description: "Optional ISO 8601 due date" },
+          parent_id: { type: ["integer", "null"], description: "Optional parent issue ID to link as a sub-ticket (a > b > c)" },
+          parent: { type: ["integer", "null"], description: "Alias for parent_id" },
         },
       },
     },
+    updateTool(),
     {
       name: "madang_comment",
       description: "Post a comment on an issue or send a message in a lounge chat room (kind:chat).",
@@ -466,13 +498,18 @@ function mcpTools() {
   ];
 }
 
-export function toCompactSummary(issue) {
+export function toCompactSummary(issue, childCounts = null, byId = null) {
+  const counts = childCounts?.get(issue.id);
+  const ancestors = byId && issue.parent_id != null ? computeAncestors(issue, byId) : null;
   return {
     version:issue.version, result:issue.result, verified_by:issue.verified_by,
     request_id:issue.request_id, unverified:issue.unverified,
     id: issue.id,
     title: issue.title,
     project: issue.project,
+    parent_id: issue.parent_id ?? null,
+    ...(ancestors?.length ? { ancestors: ancestors.map(a => ({ id: a.id, title: a.title, status: a.status })) } : {}),
+    ...(counts ? { child_count: counts.total, done_child_count: counts.done } : {}),
     kind: issue.kind,
     priority: issue.priority,
     status: issue.status,
@@ -489,7 +526,10 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
   const actor = callerAgent || "owner";
   if (name === "madang_list") {
     const raw = await fetchYardIssues(cfg,args.updated_since);
-    let issues = raw.filter(g => !g.pull_request).map(g => ghToIssue(g, []));
+    const allIssues = raw.filter(g => !g.pull_request).map(g => ghToIssue(g, []));
+    const childCounts = childCountsByParent(allIssues);
+    const byId = buildParentMap(allIssues);
+    let issues = allIssues;
     if (!args.status && !args.include_closed) {
       issues = issues.filter(i => i.status !== "closed" && i.status !== "cancelled");
     }
@@ -500,6 +540,10 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
     if (args.kind) {
       const k = String(args.kind).trim().toLowerCase();
       issues = issues.filter(i => i.kind === k);
+    }
+    const parentFilter = readParentInput(args);
+    if (parentFilter.provided) {
+      issues = issues.filter(i => i.parent_id === parentFilter.value);
     }
     if (!args.all_recipients) {
       const target = args.to ? String(args.to).trim().toLowerCase() : callerAgent;
@@ -512,16 +556,22 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
       issues = issues.filter(i => i.status === s);
     }
     if (args.request_id) issues = issues.filter(i => i.request_id === args.request_id);
-    return page(issues,args).map(toCompactSummary);
+    return page(issues,args).map(i => toCompactSummary(i, childCounts, byId));
   }
   if (name === "madang_get") {
     const id = Number(args.id);
     if (!Number.isInteger(id) || id <= 0) throw new Error("유효한 이슈 번호(id)가 필요합니다");
-    return toIssueView(await fetchIssue(cfg, id));
+    return attachHierarchy(cfg, await fetchIssue(cfg, id));
   }
   if (name === "madang_create") {
     const [,issue] = await createTicket(cfg,actor,args,args.idempotency_key);
     return { ok:true, ...toCompactSummary(issue), area: issueArea(issue), ...writingWarning(issue.title, issue) };
+  }
+  if (name === "madang_update") {
+    const id = Number(args.id);
+    if (!Number.isSafeInteger(id) || id <= 0) fail(400,"Invalid id");
+    const updated = await mutate(cfg, id, actor, "update", args, args.if_match);
+    return attachHierarchy(cfg, updated);
   }
   if (name === "madang_comment") {
     const id = Number(args.id);
@@ -752,10 +802,16 @@ async function createTicket(cfg,from,body,key) {
     fail(400,"프로젝트 이름은 영문/숫자/하이픈/밑줄/점만 사용할 수 있습니다");
   }
   const due = body.due ? (typeof body.due === "number" ? body.due : isoToUnix(body.due)) : null;
+  const parentInput = readParentInput(body);
   const receipt = key && {key:digest([from,key]), hash:digest(body)};
   const request_id = body.request_id ?? null;
   if (request_id !== null && (typeof request_id !== "string" || !request_id.trim() || request_id.length>256)) fail(400,"Invalid request_id");
-  const draft = { project,kind,priority,due,from,to,claimed_by:null,status:"open",result:null,seen_by:[],request_id,receipt };
+  let parent_id = null;
+  if (parentInput.provided && parentInput.value != null) {
+    const existing = (await fetchYardIssues(cfg)).filter(g => !g.pull_request).map(g => ghToIssue(g, []));
+    parent_id = validateParentLink({ parentId: parentInput.value, issues: existing });
+  }
+  const draft = { project,parent_id,kind,priority,due,from,to,claimed_by:null,status:"open",result:null,seen_by:[],request_id,receipt };
   const create = async () => {
     if (receipt) {
       const previous = (await fetchYardIssues(cfg)).find(g => !g.pull_request && decodeIssueBody(g.body).meta.receipt?.key === receipt.key);
@@ -802,6 +858,13 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       issue[COMMANDS] = {...issue[COMMANDS],[key]:digest(args)};
     } else if (op === "status") change(issue,actor,args,TRANSITIONS);
     else if (op === "claim") reassign(issue,actor,claimTarget(args));
+    else if (op === "update") {
+      const parentInput = readParentInput(args);
+      const allIssues = parentInput.provided && parentInput.value != null
+        ? (await fetchYardIssues(cfg)).filter(g => !g.pull_request).map(g => ghToIssue(g, []))
+        : [];
+      applyMetaUpdate({ issue, actor, args, validKinds: VALID_KINDS, issues: allIssues });
+    }
     else if (op === "result") writeResult(issue,actor,args.result);
     else if (op === "seen") {
       if (!issue.seen_by.includes(actor)) issue.seen_by.push(actor);
@@ -967,7 +1030,7 @@ async function handleMcpMessage(rpc, bearerAgent, ctx) {
             prompts: { listChanged: false },
           },
           serverInfo: { name: "moru-madang", title: "Moru Madang", version: "26.51.0" },
-          instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Use madang_list to inspect open tasks and kind:chat lounge rooms, madang_comment to reply, and madang_status to claim (in_progress) and finish (closed). Get the owner's approval before sending, publishing or deleting anything outward.`,
+          instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Before creating a new ticket, check open tickets with madang_list(all_recipients=true): keep discussion and execution in one ticket using madang_comment or madang_update(kind="task"), and link derived sub-tickets with parent_id (a > b > c). Use madang_status to claim (in_progress) and finish (closed). Get the owner's approval before sending, publishing or deleting anything outward.`,
         },
       };
     }
@@ -1093,6 +1156,9 @@ function openApiSpec(req) {
             title: { type: "string" },
             body: { type: "string" },
             project: { type: ["string", "null"] },
+            parent_id: { type: ["integer", "null"] },
+            ancestors: { type: "array", items: { type: "object" } },
+            children: { type: "array", items: { type: "object" } },
             kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
             priority: { type: "string", enum: ["low", "normal", "high"] },
             status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
@@ -1179,6 +1245,7 @@ function issueReadPaths() {
             { name: "status", in: "query", schema: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] } },
             { name: "kind", in: "query", schema: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] } },
             { name: "project", in: "query", schema: { type: "string" } },
+            { name: "parent_id", in: "query", schema: { type: "integer" } },
             { name: "all_recipients", in: "query", schema: { type: "boolean" } },
             { name: "include_closed", in: "query", schema: { type: "boolean" } },
           ],
@@ -1203,6 +1270,8 @@ function issueReadPaths() {
                     kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
                     priority: { type: "string", enum: ["low", "normal", "high"] },
                     due: { type: "string", description: "Optional ISO 8601 due date" },
+                    parent_id: { type: ["integer", "null"], description: "Optional parent issue ID to link as a sub-ticket" },
+                    parent: { type: ["integer", "null"], description: "Alias for parent_id" },
                   },
                 },
               },
@@ -1214,9 +1283,33 @@ function issueReadPaths() {
       "/api/issues/{id}": {
         get: {
           operationId: "getIssue",
-          summary: "Get a single issue with all comments",
+          summary: "Get a single issue with all comments, ancestors, and child sub-tickets",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
           responses: { "200": { description: "IssueView detail" } },
+        },
+        patch: {
+          operationId: "updateIssue",
+          summary: "Update issue kind (e.g. discuss -> task) and/or parent_id link (integer or null to unlink)",
+          parameters: [
+            { name: "id", in: "path", required: true, schema: { type: "integer" } },
+            { name: "If-Match", in: "header", schema: { type: "string" } },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
+                    parent_id: { type: ["integer", "null"] },
+                    parent: { type: ["integer", "null"] },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "Updated IssueView" } },
         },
       },
   };
@@ -1497,11 +1590,28 @@ function toIssueView(issue) {
   }));
   return {
     ...issue,
+    parent_id: issue.parent_id ?? null,
     area: issueArea(issue),
     forge_name: FORGE_NAMES[issue.status] || issue.status,
     labels: issueLabels(issue),
     next,
   };
+}
+
+async function attachHierarchy(cfg, issue, preloaded = null) {
+  const view = toIssueView(issue);
+  try {
+    const issues = preloaded || (await fetchWebYardIssues(cfg)).filter(g => !g.pull_request).map(g => ghToIssue(g, []));
+    const byId = buildParentMap(issues);
+    if (!byId.has(issue.id)) byId.set(issue.id, issue);
+    return {
+      ...view,
+      ancestors: computeAncestors(issue, byId),
+      children: computeChildren(issue.id, issues),
+    };
+  } catch {
+    return { ...view, ancestors: [], children: [] };
+  }
 }
 
 function isoToUnix(iso) {
@@ -1554,6 +1664,7 @@ function ghToIssue(gh, comments = []) {
     title: gh.title,
     body,
     project,
+    parent_id: Number.isSafeInteger(meta.parent_id) && meta.parent_id > 0 ? meta.parent_id : null,
     kind,
     priority,
     due: typeof meta.due === "number" ? meta.due : null,
@@ -1638,6 +1749,7 @@ async function fetchIssue(cfg, id, since) {
 async function patchIssueMetaOnly(cfg, issue) {
   const meta = {
     project: issue.project,
+    parent_id: issue.parent_id ?? null,
     kind: issue.kind,
     priority: issue.priority,
     due: issue.due,
@@ -1662,6 +1774,7 @@ async function patchIssue(cfg, issue) {
   await ensureLabels(cfg, labels);
   const meta = {
     project: issue.project,
+    parent_id: issue.parent_id ?? null,
     kind: issue.kind,
     priority: issue.priority,
     due: issue.due,
@@ -2387,7 +2500,7 @@ export default async function handler(req, res) {
         const q = url.searchParams;
         const bool = v => v === "1" || v === "true";
         const args = {};
-        for (const k of ["project", "kind", "to", "status","updated_since","page","per_page","request_id"]) if (q.get(k)) args[k] = q.get(k);
+        for (const k of ["project", "kind", "to", "status", "parent_id", "parent", "updated_since","page","per_page","request_id"]) if (q.get(k)) args[k] = q.get(k);
         if (bool(q.get("all_recipients"))) args.all_recipients = true;
         if (bool(q.get("include_closed"))) args.include_closed = true;
         if (args.to && !VALID_AGENTS.has(String(args.to).toLowerCase())) {
@@ -2410,7 +2523,14 @@ export default async function handler(req, res) {
         const id = Number(idMatch[1]);
         const sub = idMatch[2];
         if (method === "GET" && !sub) {
-          return sendJson(res, 200, toIssueView(await fetchIssue(cfg, id)));
+          return sendJson(res, 200, await attachHierarchy(cfg, await fetchIssue(cfg, id)));
+        }
+        if (method === "PATCH" && !sub) {
+          const body = await readJsonBody(req);
+          const actor = bearerAgent || body.actor || "owner";
+          if (!VALID_AGENTS.has(actor) || actor === "all") fail(400, "Invalid actor");
+          const updated = await mutate(cfg, id, actor, "update", body, req.headers["if-match"]);
+          return sendJson(res, 200, await attachHierarchy(cfg, updated));
         }
         if (method === "GET" && sub === "notes") {
           const issue = await fetchIssue(cfg,id,url.searchParams.get("updated_since"));
