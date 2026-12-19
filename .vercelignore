@@ -3,3 +3,4 @@ target/
 .env.*
 .agent-handoff.local.md
 .DS_Store
+.moru/
