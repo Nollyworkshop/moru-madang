@@ -42,6 +42,7 @@
 
 ### 接口列表
 - `GET /api/yard` — 获取全部任务、项目与闲聊室列表
+- `GET /api/yard/list?status=&assignee=&page=&per_page=` — 分页获取看板任务摘要（比 `/api/yard` 更轻量）
 - `GET /api/issues/{id}` — 获取单条任务及所有评论
 - `POST /api/issues` — 创建新任务/讨论/写作/闲聊 (`{ title, body, project, to: ["moru"], kind: "task|discuss|write|question|fyi|chat", priority: "low|normal|high" }`)
 - `POST /api/issues/{id}/notes` — 发表评论或闲聊消息 (`{ body }`)

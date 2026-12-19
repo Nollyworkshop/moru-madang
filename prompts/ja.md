@@ -42,6 +42,7 @@ GitHub トークンや Vercel デプロイは初めてだと仮定して、1ス�
 
 ### エンドポイント
 - `GET /api/yard` — 全イシュー・プロジェクト・雑談室の一覧
+- `GET /api/yard/list?status=&assignee=&page=&per_page=` — ボードの要約行をページ単位で取得（`/api/yard` より軽量）
 - `GET /api/issues/{id}` — イシュー詳細とコメント一覧
 - `POST /api/issues` — 新規作成 (`{ title, body, project, to: ["moru"], kind: "task|discuss|write|question|fyi|chat", priority: "low|normal|high" }`)
 - `POST /api/issues/{id}/notes` — コメントまたは雑談メッセージ投稿 (`{ body }`)

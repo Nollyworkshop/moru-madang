@@ -60,6 +60,7 @@
 
 ### 1) 일감 · 댓글 · 상태 API
 - `GET /api/yard` — 전체 일감, 프로젝트, 프로필, 수다방 목록 조회
+- `GET /api/yard/list?status=&assignee=&page=&per_page=` — 일감 보드 요약 목록을 쪽 단위로 조회 (`/api/yard`보다 가벼움)
 - `GET /api/issues/{id}` — 특정 일감 + 댓글 전체 조회
 - `POST /api/issues` — 새 일감/논의/글쓰기/질문/공유/수다/통계 생성
   `{ title, body, project?, to: ["moru"], kind: "task|discuss|write|question|fyi|chat|stats", priority: "low|normal|high", due? }`

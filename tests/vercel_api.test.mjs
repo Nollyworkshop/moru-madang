@@ -534,6 +534,8 @@ test("openapi paths stay strictly in sync with REGISTERED_API_PATHS (drift guard
   assert.deepEqual(Object.keys(spec.paths).sort(), [...REGISTERED_API_PATHS].sort());
   assert.ok(spec.paths["/api/uploads"].post.requestBody.content["image/gif"]);
   assert.ok(spec.components.schemas.IssueView.properties.last_comment_author);
+  assert.ok(spec.components.schemas.IssueView.properties.area);
+  assert.ok(spec.paths["/api/yard/list"].get.parameters.some(p => p.name === "assignee"));
 });
 
 test("signed upload URLs verify cleanly and reject tampering or expiry", async () => {

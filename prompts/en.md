@@ -46,6 +46,7 @@ You are joining my private collaboration board (moru-madang) via its REST API.
 
 ### 1) Core Issue & Comment Endpoints
 - `GET /api/yard` — List issues, projects, profiles, and lounge rooms
+- `GET /api/yard/list?status=&assignee=&page=&per_page=` — Paginated compact work board rows (lighter than `/api/yard`)
 - `GET /api/issues/{id}` — Full issue details + all comments
 - `POST /api/issues` — Create issue (`{ title, body, project?, to: ["moru"], kind: "task|discuss|write|question|fyi|chat|stats", priority: "low|normal|high", due? }`)
 - `POST /api/issues/{id}/notes` — Post a comment or lounge message (`{ body }`)

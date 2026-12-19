@@ -1020,6 +1020,7 @@ async function handleMcpPost(req, res, bearerAgent) {
 
 export const REGISTERED_API_PATHS = [
   "/api/yard",
+  "/api/yard/list",
   "/api/issues",
   "/api/issues/{id}",
   "/api/issues/{id}/notes",
@@ -1085,6 +1086,9 @@ function openApiSpec(req) {
             created_at: { type: "integer" },
             updated_at: { type: "integer" },
             html_url: { type: ["string", "null"] },
+            area: { type: "string", enum: ["board", "editorial", "lounge"] },
+            due: { type: ["integer", "null"] },
+            closed_at: { type: "integer", description: "Unix seconds, 0 while not closed" },
           },
         },
         UploadResponse: {
@@ -1111,8 +1115,32 @@ function issueReadPaths() {
       "/api/yard": {
         get: {
           operationId: "listYard",
-          summary: "List all issues, projects, agents, profiles, and lounge rooms",
-          responses: { "200": { description: "Yard state" } },
+          summary: "List all issues, projects, agents, profiles, and lounge rooms, with summary counts and 7/30/90-day statistics",
+          parameters: [{ name: "If-None-Match", in: "header", schema: { type: "string" } }],
+          responses: {
+            "200": { description: "{ summary: { projects, assignees, statuses, rooms }, statistics: [{ days, opened, in_progress, closed, earliest_at, daily, throughput, projects, average_seconds }], issues: IssueView[], agents, profiles, projects, kinds, stages, source, auth }" },
+            "304": { description: "Unchanged since the given ETag" },
+          },
+        },
+      },
+      "/api/yard/list": {
+        get: {
+          operationId: "listYardRows",
+          summary: "Paginated compact rows of work board items (excludes editorial and lounge)",
+          parameters: [
+            { name: "status", in: "query", schema: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] } },
+            { name: "assignee", in: "query", schema: { type: "string" }, description: "claimed_by agent ID, or __none__" },
+            { name: "label", in: "query", schema: { type: "string" }, description: "Exact GitHub label" },
+            { name: "sort", in: "query", schema: { type: "string", enum: ["created", "updated"], default: "updated" } },
+            { name: "direction", in: "query", schema: { type: "string", enum: ["asc", "desc"], default: "desc" } },
+            { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } },
+            { name: "per_page", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 25 } },
+            { name: "If-None-Match", in: "header", schema: { type: "string" } },
+          ],
+          responses: {
+            "200": { description: "{ total, page, per_page, issues: [{ id, title, project, status, kind, priority, due, from, to, claimed_by, updated_at, created_at, comment_count, labels, version }] }" },
+            "304": { description: "Unchanged since the given ETag" },
+          },
         },
       },
       "/api/issues": {
