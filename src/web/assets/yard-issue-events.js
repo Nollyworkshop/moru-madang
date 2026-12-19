@@ -3,7 +3,13 @@
 
 let pendingUploadTarget = null;
 
-document.addEventListener("change", e => {
+document.addEventListener("change", async e => {
+  if (e.target.id === "claim-to" && e.target.value && state.openId != null) {
+    const select = e.target;
+    select.disabled = true;
+    if (!await changeClaim(select.value)) { select.disabled = false; select.value = ""; }
+    return;
+  }
   if (AUTHOR_SELECTORS.includes(`#${e.target.id}`)) rememberAuthor(e.target.value);
   if (e.target.id === "list-sort") {
     state.listSort = e.target.value === "created" ? "created" : "updated";
@@ -235,6 +241,13 @@ document.addEventListener("click", async e => {
     return;
   }
 
+  const release = e.target.closest("#claim-release-btn");
+  if (release && state.openId != null) {
+    release.disabled = true;
+    if (!await changeClaim(null)) release.disabled = false;
+    return;
+  }
+
   const move = e.target.closest(".move-btn");
   if (move && state.openId != null) {
     move.disabled = true;
@@ -255,3 +268,18 @@ document.addEventListener("click", async e => {
     }
   }
 });
+
+async function changeClaim(next) {
+  const id = state.openId;
+  const actor = $("#move-actor") ? $("#move-actor").value : defaultAuthor();
+  try {
+    await api(`/api/issues/${id}/claim`, { claimed_by: next, actor });
+    toast(next ? `#${id} 담당 → ${agentInfo(next).name}` : `#${id} 담당을 내려놓았습니다`);
+    await load();
+    await renderDrawer(id, true);
+    return true;
+  } catch (err) {
+    toast(err.message, "err");
+    return false;
+  }
+}

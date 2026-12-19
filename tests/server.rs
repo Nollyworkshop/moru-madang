@@ -248,3 +248,42 @@ async fn no_anonymous_owner_by_default() {
     let app = web::router(web::shared(LocalStore::new(temp_dir("anonymous"))));
     assert_eq!(call(&app, "GET", "/api/yard", None).await.0, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn claim_can_be_handed_over_and_released_only_by_claimant_or_owner() {
+    let dir = temp_dir("claim");
+    let app = web::router_with_options(web::shared(LocalStore::new(&dir)), Default::default(), web::auth::AuthConfig { local_dev: true, ..Default::default() });
+    let (s, it, _) = call(&app, "POST", "/api/issues", Some(json!({"title": "넘기기", "from": "owner", "to": ["moru"]}))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let id = it["id"].as_u64().unwrap();
+    let claim = format!("/api/issues/{id}/claim");
+    let heat = format!("/api/issues/{id}/status");
+
+    let (s, _, _) = call(&app, "POST", &claim, Some(json!({"claimed_by": null}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    call(&app, "POST", &heat, Some(json!({"status": "in_progress", "actor": "moru"}))).await;
+    // negative control: 남은 참여자는 담당을 빼앗지 못한다
+    for body in [json!({"claimed_by": "duet", "actor": "duet"}), json!({"claimed_by": null, "actor": "duet"})] {
+        let (s, _, _) = call(&app, "POST", &claim, Some(body)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+    for body in [json!({"actor": "moru"}), json!({"claimed_by": "all", "actor": "moru"}), json!({"claimed_by": "nobody", "actor": "moru"})] {
+        let (s, _, _) = call(&app, "POST", &claim, Some(body)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    let (s, it, text) = call(&app, "POST", &claim, Some(json!({"claimed_by": "duet", "actor": "moru"}))).await;
+    assert_eq!(s, StatusCode::OK, "{text}");
+    assert_eq!(it["claimed_by"], "duet");
+    assert_eq!(it["status"], "in_progress");
+    assert_eq!(it["to"], json!(["moru", "duet"]));
+    let (s, _, _) = call(&app, "POST", &heat, Some(json!({"status": "in_progress", "actor": "moru"}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    let (s, it, _) = call(&app, "POST", &claim, Some(json!({"claimed_by": null, "actor": "owner"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(it["claimed_by"].is_null());
+    assert_eq!(it["status"], "open");
+    assert!(!it["labels"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().starts_with("claimed:")));
+    let _ = std::fs::remove_dir_all(&dir);
+}

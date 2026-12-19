@@ -406,6 +406,12 @@ impl Store for GitHubIssueStore {
         self.patch_issue(&issue)
     }
 
+    fn set_claim(&mut self, id: u64, next: Option<Agent>, actor: Agent) -> Result<Issue> {
+        let mut issue = self.get_issue(id)?;
+        crate::claim_reassign::apply_claim(&mut issue, next, actor)?;
+        self.patch_issue(&issue)
+    }
+
     fn set_result(&mut self, id: u64, result: &str) -> Result<Issue> {
         let result = validate_body(result, true).map_err(StoreError::Invalid)?;
         let mut issue = self.get_issue(id)?;

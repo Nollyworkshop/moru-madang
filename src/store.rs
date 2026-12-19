@@ -26,6 +26,8 @@ pub enum StoreError {
     InvalidTransition { from: Status, to: Status },
     /// 거두기/취소처럼 권한이 필요한 행동을 권한 없는 쪽이 하려 할 때.
     Forbidden(String),
+    /// 지금 일감 상태로는 할 수 없는 요청.
+    Conflict(String),
     /// 원격 저장소(GitHub API 등) 통신 또는 인증 오류.
     Remote(String),
     Io(std::io::Error),
@@ -40,7 +42,7 @@ impl fmt::Display for StoreError {
             StoreError::InvalidTransition { from, to } => {
                 write!(f, "상태를 {from}에서 {to} 상태로 바꿀 수 없습니다")
             }
-            StoreError::Forbidden(msg) => write!(f, "{msg}"),
+            StoreError::Forbidden(msg) | StoreError::Conflict(msg) => write!(f, "{msg}"),
             StoreError::Remote(msg) => write!(f, "원격 저장소 오류: {msg}"),
             StoreError::Io(e) => write!(f, "파일 오류: {e}"),
             StoreError::Json(e) => write!(f, "JSON 오류: {e}"),
@@ -95,6 +97,8 @@ pub trait Store {
     ///   단, 진행 중인 일감의 `closed`는 담당자(`claimed_by`)도 할 수 있다.
     /// - `in_progress`로 바꾸면 `actor`가 있으면 그 사람을 담당자(`claimed_by`)로 정한다.
     fn set_status(&mut self, id: u64, status: Status, actor: Option<Agent>) -> Result<Issue>;
+    /// 담당을 `next`에게 넘기거나(`Some`) 내려놓는다(`None`). `actor`는 지금 담당자나 `owner`.
+    fn set_claim(&mut self, id: u64, next: Option<Agent>, actor: Agent) -> Result<Issue>;
     /// `closed`로 바꿀 때 남기는 결과 요약 + 링크를 적는다.
     fn set_result(&mut self, id: u64, result: &str) -> Result<Issue>;
     /// 읽었다는 표시를 남긴다.
@@ -392,6 +396,15 @@ impl Store for LocalStore {
         self.with_locked_db(|db| {
             let issue = find_mut(db, id)?;
             crate::claim_rules::apply_status(issue, status, actor)?;
+            issue.updated_at = now();
+            Ok(issue.clone())
+        })
+    }
+
+    fn set_claim(&mut self, id: u64, next: Option<Agent>, actor: Agent) -> Result<Issue> {
+        self.with_locked_db(|db| {
+            let issue = find_mut(db, id)?;
+            crate::claim_reassign::apply_claim(issue, next, actor)?;
             issue.updated_at = now();
             Ok(issue.clone())
         })

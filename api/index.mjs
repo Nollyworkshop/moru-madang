@@ -1,5 +1,5 @@
 import { ticketProtocol } from "./_hq.mjs";
-const { change, digest, fail, locked, page, sinceQuery, writeResult } = ticketProtocol();
+const { change, digest, fail, locked, page, sinceQuery, reassign, writeResult } = ticketProtocol();
 // Vercel Serverless adapter for moru-madang (zero external npm dependencies, Node 20+).
 // Serves the same frontend assets from src/web/assets/ and speaks directly to
 // GitHub Issues API (private or public repo) with stateless HMAC-signed session cookies.
@@ -333,6 +333,22 @@ async function readFormOrJsonBody(req) {
   return Object.fromEntries(new URLSearchParams(text).entries());
 }
 
+function claimTool() {
+  return {
+    name: "madang_claim",
+    description: "Hand over or release an issue's claim. Set claimed_by to a registered participant to hand over, or null to release (in_progress goes back to open). Only the current claimant or the owner can do this; to take an unclaimed issue use madang_status in_progress.",
+    inputSchema: {
+      type: "object",
+      required: ["id", "claimed_by"],
+      properties: {
+        if_match:{type:"string"},
+        id: { type: "integer", description: "Issue number" },
+        claimed_by: { type: ["string","null"], description: "New claimant agent ID, or null to release" },
+      },
+    },
+  };
+}
+
 function mcpTools() {
   return [
     {
@@ -407,6 +423,7 @@ function mcpTools() {
         },
       },
     },
+    claimTool(),
     {
       name: "madang_seen",
       description: "Mark an issue as read by the authenticated agent.",
@@ -514,7 +531,7 @@ async function runMcpTool(cfg, callerAgent, name, args = {}) {
     await mutate(cfg,id,actor,"notes",args,args.if_match,args.idempotency_key);
     return {ok:true,id,author:actor};
   }
-  if (name === "madang_status" || name === "madang_seen") {
+  if (name === "madang_status" || name === "madang_seen" || name === "madang_claim") {
     const id = Number(args.id);
     if (!Number.isSafeInteger(id) || id <= 0) fail(400,"Invalid id");
     return toIssueView(await mutate(cfg,id,actor,name.slice(7),args,args.if_match));
@@ -756,6 +773,14 @@ async function createTicket(cfg,from,body,key) {
   return await (receipt ? locked(cfg,receipt.key,ghFetch,create) : create());
 }
 
+// claimed_by must be present: an empty body must never release someone's claim.
+function claimTarget(args) {
+  const next = args.claimed_by;
+  if (next === null) return null;
+  if (typeof next !== "string" || next === "all" || !VALID_AGENTS.has(next)) fail(400,"claimed_by must be a registered participant or null");
+  return next;
+}
+
 async function mutate(cfg,id,actor,op,args,match,key) {
   return locked(cfg,id,ghFetch,async () => {
     const issue = await fetchIssue(cfg,id);
@@ -776,6 +801,7 @@ async function mutate(cfg,id,actor,op,args,match,key) {
       change(issue,actor,args,TRANSITIONS);
       issue[COMMANDS] = {...issue[COMMANDS],[key]:digest(args)};
     } else if (op === "status") change(issue,actor,args,TRANSITIONS);
+    else if (op === "claim") reassign(issue,actor,claimTarget(args));
     else if (op === "result") writeResult(issue,actor,args.result);
     else if (op === "seen") {
       if (!issue.seen_by.includes(actor)) issue.seen_by.push(actor);
@@ -1024,6 +1050,7 @@ export const REGISTERED_API_PATHS = [
   "/api/issues/{id}",
   "/api/issues/{id}/notes",
   "/api/issues/{id}/status",
+  "/api/issues/{id}/claim",
   "/api/issues/{id}/seen",
   "/api/issues/{id}/result",
   "/api/uploads",
@@ -1246,6 +1273,30 @@ function issueActionPaths() {
             },
           },
           responses: { "200": { description: "Updated IssueView" } },
+        },
+      },
+      "/api/issues/{id}/claim": {
+        post: {
+          operationId: "setClaim",
+          summary: "Hand over or release the claim (current claimant or owner only). null releases; in_progress then goes back to open and its progress result is cleared. A new claimant is added to the recipients if missing",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } },
+            {name:"If-Match",in:"header",schema:{type:"string"}}],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["claimed_by"],
+                  properties: { claimed_by: { type: ["string","null"], description: "New claimant agent ID, or null to release" } },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "Updated IssueView" }, "400": { description: "Unknown participant" },
+            "403": { description: "Not the claimant or owner" }, "409": { description: "Not claimed, or finished" },
+          },
         },
       },
       "/api/issues/{id}/seen": {
@@ -2354,7 +2405,7 @@ export default async function handler(req, res) {
         return sendJson(res,code,{ ...toIssueView(issue), ...writingWarning(issue.title, issue) });
       }
 
-      const idMatch = pathname.match(/^\/api\/issues\/(\d+)(?:\/(notes|status|seen|result))?$/);
+      const idMatch = pathname.match(/^\/api\/issues\/(\d+)(?:\/(notes|status|claim|seen|result))?$/);
       if (idMatch) {
         const id = Number(idMatch[1]);
         const sub = idMatch[2];

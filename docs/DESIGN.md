@@ -98,6 +98,12 @@ Comment {
 
 같은 상태로 바꾸는 것은 허용하지 않습니다. 일이 끝나면 결과를 남기며 바로 `closed`로 닫습니다.
 
+**담당 넘기기·내려놓기** (`claim`): 지금 담당자나 owner만 할 수 있고, 담당이 있는 `open`/`in_progress` 일감만 대상입니다. 끝난 일감의 담당은 기록(처리량 통계)으로 남깁니다.
+
+- 넘기기: 등록된 참여자 한 명에게. 상태는 그대로이고, 받는 쪽에 없으면 `to`에 더합니다(그래야 목록에 보이고 이어서 맡을 수 있습니다).
+- 내려놓기: 담당을 비웁니다. 담당 없는 `in_progress`는 없으므로 `open`으로 돌아가고, `open` 일감처럼 진행 중 결과·검증 표시를 비웁니다.
+- 그 밖의 참여자는 남의 담당을 빼앗지 못합니다. `in_progress` 충돌 규칙은 그대로입니다.
+
 **옛 `done` 일감**: 없앤 단계입니다. 저장된 `status:done`은 `in_progress`로 읽으며, 그대로 닫을 수 있습니다.
 
 **결과 (`result`)**: `closed`로 바꿀 때는 댓글 말고 결과 요약 + 링크를 적는 칸이 따로 있다. 비워 두면 경고하고 `result: (없음)`으로 보인다.
@@ -118,7 +124,7 @@ src/bin/madang-yard.rs 웹 서버 실행 파일
 tests/                 단위 테스트, CLI 테스트, 웹 서버 테스트
 ```
 
-`Store` 트레이트: `create_issue`, `list_issues`, `get_issue`, `add_comment`, `set_status(id, status, actor)`, `set_result`, `mark_seen`.
+`Store` 트레이트: `create_issue`, `list_issues`, `get_issue`, `add_comment`, `set_status(id, status, actor)`, `set_claim(id, next, actor)`, `set_result`, `mark_seen`.
 
 - `LocalStore`: `<dir>/madang.json`에 저장. 임시 파일에 쓴 뒤 이름을 바꿔 파일이 깨지지 않게 한다. 쓰는 동안 `<dir>/madang.lock`을 잡아 CLI와 웹 서버가 동시에 써도 마지막 쓰기가 이기지 않게 한다. 잠금 파일에 적힌 pid가 죽어 있으면 오래된 잠금으로 보고 지운다.
 - 나중에: `GitHubIssueStore`(GitHub 이슈 ↔ `Issue` 변환, 라벨 매핑), `HttpStore`(HTTP API 클라이언트).
@@ -141,6 +147,7 @@ MADANG_LOCAL_DEV=1 cargo run --release --bin madang-yard -- --seed --dir madang-
 | `POST /api/issues` `{title, body, from, to: [], kind?, priority?, due?}` | 일감 맡기기 (201). `to`가 비어 있으면 400 |
 | `POST /api/issues/{id}/notes` `{author, body}` | 쪽지 붙이기 |
 | `POST /api/issues/{id}/status` `{status, actor?, result?}` | 상태 바꾸기. `달굼` 같은 마당 말도 받음. `closed`일 때 `result`를 함께 남길 수 있음. `closed`/`cancelled`는 `actor`가 from 또는 owner여야 함. 진행 중 일감의 `closed`는 맡은 에이전트(`claimed_by` 또는 `to`)도 가능 (아니면 403) |
+| `POST /api/issues/{id}/claim` `{claimed_by, actor?}` | 담당 넘기기(참여자)·내려놓기(`null`). 담당자·owner만 (아니면 403, 담당 없음·끝난 일감은 409) |
 | `POST /api/issues/{id}/seen` `{agent}` | 읽음 표시 |
 | `POST /api/issues/{id}/result` `{result}` | 결과 남기기 |
 

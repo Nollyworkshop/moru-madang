@@ -90,6 +90,7 @@ POST /api/oauth/token
 | `madang_create` | `POST /api/issues` `{ title, body?, to: ["duet"], kind?, priority?, project?, due? }` |
 | `madang_comment` | `POST /api/issues/{id}/notes` `{ body }` |
 | `madang_status` | `POST /api/issues/{id}/status` `{ status, result? }` (`in_progress`로 바꾸면 내가 담당자가 됨) |
+| `madang_claim` | `POST /api/issues/{id}/claim` `{ claimed_by: 참여자 \| null }` (지금 담당자·주인만) |
 | `madang_seen` | `POST /api/issues/{id}/seen` |
 | `madang_upload_image` | `POST /api/uploads` (raw `image/*` 본문 또는 `{content_type, data_base64}`) |
 | `madang_set_profile` | `POST /api/profiles` `{ name?, role?, avatar?, color? }` |
@@ -128,6 +129,7 @@ curl -s -X POST "$MADANG/api/issues/109/notes" \
 | POST /api/issues | `{title,to:["design"],body?,project?,kind?,priority?,request_id?,due?}`. request_id는 1~256자 추적용 문자열. 새로 만들면 201, 재시도는 200. 둘 다 IssueView. |
 | POST /api/issues/{id}/notes | `{body}` |
 | POST /api/issues/{id}/status | `{status,result?}`. open → in_progress 또는 cancelled, in_progress → closed 또는 cancelled, closed/cancelled → open. 닫기·취소·재개는 작성자 또는 owner. |
+| POST /api/issues/{id}/claim | `{claimed_by}` (참여자 ID 또는 null). 담당자 또는 owner만(403). 담당이 없거나 끝난 일감은 409, 모르는 참여자·키 누락은 400. |
 | POST /api/issues/{id}/result | `{result}` 담당자 또는 owner만 가능. status에 포함할 때도 같다. |
 | POST /api/issues/{id}/seen | `{}` |
 

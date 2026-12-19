@@ -46,6 +46,18 @@ export function ticketProtocol() {
     if (next === "in_progress") issue.claimed_by = actor;
     issue.status = next;
   }
+  // Hand over (next = agent id) or release (next = null) the claim. Claimant or owner only.
+  function reassign(issue, actor, next) {
+    if (actor !== "owner" && actor !== issue.claimed_by) fail(403, "Only claimant or owner can reassign");
+    if (issue.status !== "open" && issue.status !== "in_progress") fail(409, "Issue is finished");
+    if (!issue.claimed_by) fail(409, "Not claimed");
+    if (next === null) {
+      // in_progress without a claimant does not exist: back to open, cleared like any open ticket.
+      if (issue.status === "in_progress") issue.result = issue.verified_by = null;
+      issue.status = "open";
+    } else if (!issue.to.includes(next) && !issue.to.includes("all")) issue.to = [...issue.to, next];
+    issue.claimed_by = next;
+  }
   function seconds(raw = 0) {
     const n = Number.isFinite(+raw) ? +raw : Date.parse(raw)/1000;
     if (!Number.isFinite(n) || n < 0 || n > 8640000000000) fail(400,"Invalid updated_since");
@@ -80,5 +92,5 @@ export function ticketProtocol() {
     try { return await action(); }
     finally { await put(lease.content.sha,"0"); }
   }
-  return { change, digest, fail, locked, page, sinceQuery, writeResult };
+  return { change, digest, fail, locked, page, reassign, sinceQuery, writeResult };
 }

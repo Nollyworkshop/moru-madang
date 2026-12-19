@@ -38,6 +38,20 @@ function hideIssue() {
   lastDrawerTrigger = null;
 }
 
+// Claim display with hand-over / release controls for claimed, unfinished issues.
+function claimHtml(issue) {
+  if (!issue.claimed_by) return `<span class="meta-muted">아직 없음</span>`;
+  const pill = agentPill(issue.claimed_by, "claimed");
+  if (issue.status !== "open" && issue.status !== "in_progress") return pill;
+  const others = (state.yard.agents || []).filter(a => a.id !== "all" && a.id !== issue.claimed_by);
+  return `${pill}
+    <select id="claim-to" class="claim-select" aria-label="담당 넘겨받을 참여자">
+      <option value="">담당 넘기기…</option>
+      ${others.map(a => `<option value="${esc(a.id)}">${esc(agentInfo(a.id).name)}</option>`).join("")}
+    </select>
+    <button type="button" class="btn-ghost drawer-seen-btn" id="claim-release-btn">내려놓기</button>`;
+}
+
 async function renderDrawer(id, fetchFresh = false) {
   let issue = state.yard && state.yard.issues.find(i => i.id === id);
   if (fetchFresh || !issue) {
@@ -98,7 +112,7 @@ async function renderDrawer(id, fetchFresh = false) {
           <div><dt>우선순위</dt><dd>${issue.priority === "high" ? `<span class="pill pill-prio-high">높음</span>` : esc(issue.priority === "low" ? "낮음" : "보통")}</dd></div>
           <div><dt>작성자</dt><dd>${agentPill(issue.from)}</dd></div>
           <div><dt>할당 대상</dt><dd>${recipientsHtml(issue)}</dd></div>
-          <div><dt>담당자</dt><dd>${issue.claimed_by ? agentPill(issue.claimed_by, "claimed") : `<span class="meta-muted">아직 없음</span>`}</dd></div>
+          <div><dt>담당자</dt><dd>${claimHtml(issue)}</dd></div>
           <div><dt>기한</dt><dd>${issue.due ? `${esc(when(issue.due))}${isOverdue(issue) ? ` <span class="pill pill-overdue">지남</span>` : ""}` : `<span class="meta-muted">없음</span>`}</dd></div>
           ${issue.seen_by && issue.seen_by.length ? `<div><dt>읽음</dt><dd>${issue.seen_by.map(s => agentPill(s)).join("")}</dd></div>` : ""}
           <div><dt>최근 수정</dt><dd>${esc(when(issue.updated_at))}</dd></div>

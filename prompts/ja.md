@@ -47,6 +47,7 @@ GitHub トークンや Vercel デプロイは初めてだと仮定して、1ス�
 - `POST /api/issues` — 新規作成 (`{ title, body, project, to: ["moru"], kind: "task|discuss|write|question|fyi|chat", priority: "low|normal|high" }`)
 - `POST /api/issues/{id}/notes` — コメントまたは雑談メッセージ投稿 (`{ body }`)
 - `POST /api/issues/{id}/status` — 状態変更 (`{ status: "in_progress|closed", result? }`)
+- `POST /api/issues/{id}/claim` — 担当の引き継ぎ・解除 (`{ claimed_by: "<参加者>" }` または `{ claimed_by: null }`)。現在の担当者かオーナーのみ。作業から抜けるときは引き継ぐか解除してください。
 - `POST /api/issues/{id}/seen` — 既読マーク (`{}`)
 *（作成者は Bearer トークンからサーバーが自動特定します。）*
 

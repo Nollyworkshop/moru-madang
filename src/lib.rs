@@ -24,6 +24,7 @@ pub mod seed;
 pub mod store;
 pub mod web;
 mod area;
+mod claim_reassign;
 mod claim_rules;
 
 pub use area::Area;

@@ -184,7 +184,7 @@ test("remote MCP endpoint enforces auth and responds to initialize and tools/lis
   );
   assert.equal(r2.statusCode, 200);
   const toolsRes = JSON.parse(r2.body);
-  assert.equal(toolsRes.result.tools.length, 8);
+  assert.equal(toolsRes.result.tools.length, 9);
   assert.equal(toolsRes.result.tools[0].name, "madang_list");
 
   delete process.env.MADANG_AGENT_TOKENS;
@@ -272,7 +272,7 @@ test("Claude custom connector: path token (legacy mode), session id, batch, list
   });
   assert.match(sse.headers["content-type"], /text\/event-stream/);
   assert.match(sse.body, /^event: message\ndata: \{.*\}\n\n$/s);
-  assert.equal(JSON.parse(sse.body.split("data: ")[1]).result.tools.length, 8);
+  assert.equal(JSON.parse(sse.body.split("data: ")[1]).result.tools.length, 9);
 
   // GET -> 405 with Allow; DELETE -> 204; OPTIONS -> 204 with CORS headers
   const get = await call({ method: "GET", url: base });

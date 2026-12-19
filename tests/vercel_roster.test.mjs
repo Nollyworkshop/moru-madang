@@ -356,7 +356,7 @@ test("HQ golden result, versioned writes, receipts, pagination and every adverti
   const rpc=async (method,params)=> (await api("mcp",{jsonrpc:"2.0",id:1,method,params})).result;
   const cases={
     madang_create:{title:"tool",to:["duet"]},madang_list:{},madang_get:{id:1},
-    madang_seen:{id:1},madang_comment:{id:1,body:"note"},madang_status:{id:2,status:"in_progress"},
+    madang_claim:{id:2,claimed_by:null},madang_seen:{id:1},madang_comment:{id:1,body:"note"},madang_status:{id:2,status:"in_progress"},
     madang_set_profile:{avatar:"ok"},madang_upload_image:{content_type:"image/png",data_base64:"iVBORw0KGgo="}
   };
   for(const {name} of (await rpc("tools/list")).tools) {
@@ -470,4 +470,53 @@ test("owner adds roster-only participant without credentials and historical neon
   assert.deepEqual(detail.comments.map(c => ({ author: c.author, body: c.body })), [
     { author: "neon", body: "네온이 남긴 댓글" },
   ]);
+});
+
+test("claimant or owner hands over and releases a claim; others cannot take it", async t => {
+  const gh = mockGitHub();
+  useEnv(t, { MADANG_TOKEN_SECRET: "unit", MADANG_GITHUB_REPO: "test/claim", MADANG_GITHUB_TOKEN: "mock",
+    MADANG_LEGACY_TOKENS: "1", MADANG_AGENT_TOKENS: "duet:mock-duet,bird:mock-bird,moru:mock-moru" });
+  t.mock.method(globalThis, "fetch", gh.fetchImpl);
+  clearAuthStateCache(); clearYardCaches();
+  t.after(() => { clearAuthStateCache(); clearYardCaches(); });
+  const post = async (agent, url, body, code = 200) => {
+    const res = await call({ method: "POST", url, body, headers: { authorization: "Bearer mock-" + agent } });
+    assert.equal(res.statusCode, code, url + " " + res.body);
+    return JSON.parse(res.body);
+  };
+  await post("duet", "/api/issues", { title: "handover", to: ["moru"] }, 201);
+  const claim = (agent, claimed_by, code) => post(agent, "/api/issues/1/claim", { claimed_by }, code);
+  await claim("moru", null, 403); // nothing claimed yet
+  await post("moru", "/api/issues/1/status", { status: "in_progress" });
+  // negative control: neither the author nor another participant can take or clear it
+  await claim("bird", "bird", 403);
+  await claim("duet", null, 403);
+  await post("bird", "/api/issues/1/claim", { claimed_by: null, actor: "moru" }, 403);
+  await post("moru", "/api/issues/1/claim", {}, 400);
+  await claim("moru", "nobody", 400);
+  await claim("moru", "all", 400);
+
+  const handed = await claim("moru", "bird");
+  assert.equal(handed.claimed_by, "bird");
+  assert.equal(handed.status, "in_progress");
+  assert.deepEqual(handed.to, ["moru", "bird"]);
+  assert.ok(handed.labels.includes("claimed:bird") && !handed.labels.includes("claimed:moru"));
+  await post("moru", "/api/issues/1/status", { status: "in_progress" }, 409);
+
+  const released = await claim("bird", null);
+  assert.equal(released.claimed_by, null);
+  assert.equal(released.status, "open");
+  assert.ok(!released.labels.some(l => l.startsWith("claimed:")));
+  const stored = gh.issues[0];
+  assert.doesNotMatch(stored.body, /"claimed_by":"/);
+  assert.ok(!stored.labels.some(l => (l.name ?? l).startsWith("claimed:")));
+
+  await post("moru", "/api/issues/1/status", { status: "in_progress" });
+  const owner = { authorization: "", cookie: `madang_session=${signSession("owner", "unit")}` };
+  const byOwner = await call({ method: "POST", url: "/api/issues/1/claim", headers: owner, body: { claimed_by: null } });
+  assert.equal(byOwner.statusCode, 200, byOwner.body);
+
+  await post("moru", "/api/issues/1/status", { status: "in_progress" });
+  await post("moru", "/api/issues/1/status", { status: "closed" });
+  await claim("moru", null, 409); // finished work keeps its claimant
 });

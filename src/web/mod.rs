@@ -6,6 +6,7 @@
 //! - `POST /api/issues`            일감 맡기기 `{title, body, from, to: [], kind?, priority?, due?}`
 //! - `POST /api/issues/{id}/notes` 쪽지 붙이기 `{author, body}`
 //! - `POST /api/issues/{id}/status` 상태 바꾸기 `{status, actor?, result?}` (전이 규칙은 `Status::can_transition_to`)
+//! - `POST /api/issues/{id}/claim` 담당 넘기기/내려놓기 `{claimed_by: 참여자|null, actor?}` (지금 담당자·owner)
 //! - `POST /api/issues/{id}/seen`  읽음 표시 `{agent}`
 //! - `POST /api/issues/{id}/result` 결과 남기기 `{result}`
 //!
@@ -133,6 +134,7 @@ pub fn router_with_options(store: SharedStore, source: SourceInfo, auth: AuthCon
         .route("/api/issues/{id}", get(get_issue))
         .route("/api/issues/{id}/notes", post(add_note))
         .route("/api/issues/{id}/status", post(set_status))
+        .route("/api/issues/{id}/claim", post(set_claim))
         .route("/api/issues/{id}/seen", post(mark_seen))
         .route("/api/issues/{id}/result", post(set_result))
         .with_state(state)
@@ -276,7 +278,7 @@ impl From<StoreError> for ApiError {
         let code = match &e {
             StoreError::NotFound(_) => StatusCode::NOT_FOUND,
             StoreError::Invalid(_) => StatusCode::BAD_REQUEST,
-            StoreError::InvalidTransition { .. } => StatusCode::CONFLICT,
+            StoreError::InvalidTransition { .. } | StoreError::Conflict(_) => StatusCode::CONFLICT,
             StoreError::Forbidden(_) => StatusCode::FORBIDDEN,
             StoreError::Remote(_) => StatusCode::BAD_GATEWAY,
             StoreError::Io(_) | StoreError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -631,6 +633,30 @@ async fn set_status(
         }
     }
     Ok(Json(issue_view(issue)))
+}
+
+async fn set_claim(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    req: Result<Json<serde_json::Value>, JsonRejection>,
+) -> ApiResult<IssueView> {
+    let caller = require_auth(&state, &headers)?;
+    let Json(req) = req?;
+    // 키가 없으면 거절한다. 빈 본문이 남의 담당을 푸는 일이 없게.
+    let next = match req.get("claimed_by") {
+        Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some(Agent::parse_known(s).map_err(bad)?),
+        _ => return Err(bad("claimed_by에 참여자 또는 null을 적어 주세요".into())),
+    };
+    let actor = match (caller.agent, req.get("actor").and_then(|v| v.as_str())) {
+        (Some(a), _) => a,
+        (None, Some(a)) => Agent::parse_known(a).map_err(bad)?,
+        (None, None) => Agent::Owner,
+    };
+    let mut store = lock(&state.store);
+    check_version(&headers, store.as_ref(), id)?;
+    Ok(Json(issue_view(store.set_claim(id, next, actor)?)))
 }
 
 #[derive(Deserialize)]

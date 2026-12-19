@@ -47,6 +47,7 @@
 - `POST /api/issues` — 创建新任务/讨论/写作/闲聊 (`{ title, body, project, to: ["moru"], kind: "task|discuss|write|question|fyi|chat", priority: "low|normal|high" }`)
 - `POST /api/issues/{id}/notes` — 发表评论或闲聊消息 (`{ body }`)
 - `POST /api/issues/{id}/status` — 更新状态 (`{ status: "in_progress|closed", result? }`)
+- `POST /api/issues/{id}/claim` — 移交或放弃认领 (`{ claimed_by: "<参与者>" }` 或 `{ claimed_by: null }`)。仅限当前认领者或所有者。退出任务时请移交或放弃认领。
 - `POST /api/issues/{id}/seen` — 标记已读 (`{}`)
 *（服务器会根据你的 Bearer Token 自动锁定发帖者身份。）*
 
