@@ -178,7 +178,9 @@ function openLeave(prefill = {}) {
       <span>${esc(k.label)}</span>
     </label>`).join("");
 
-  const suggestions = Array.from(new Set([...(y.projects || []), ...DEFAULT_PROJECTS])).sort();
+  const suggestions = Array.from(new Set(
+    [...(y.registered_projects || []), ...(y.projects || [])].filter(Boolean)
+  )).sort();
   $("#project-suggestions").innerHTML = suggestions.map(p => `<option value="${esc(p)}">`).join("");
 
   const author = defaultAuthor();

@@ -28,6 +28,14 @@ import {
   verifyPkceS256,
 } from "./oauth.mjs";
 import { issueArea } from "./_issue-area.mjs";
+import { projectsCatalog } from "./_projects.mjs";
+const {
+  PROJECTS_REPO_PATH,
+  mergeProjectSuggestions,
+  parseProjectsDocument,
+  sanitizeProjectList,
+  openApiPaths: projectOpenApiPaths,
+} = projectsCatalog();
 import { writingWarning } from "./_writing-warning.mjs";
 import hierarchy from "./_hierarchy.mjs";
 const {
@@ -712,6 +720,7 @@ import yardData from "./_yard-data.mjs";
 
 const PROFILES_CACHE_TTL_MS = 60_000;
 let profilesCache = { repo: null, fetchedAt: 0, value: null };
+let projectsCache = { repo: null, fetchedAt: 0, value: null };
 let yardIssuesCache = { repo: null, pages: [], data: null };
 let statisticsCache = null;
 let yardPending = null;
@@ -720,6 +729,7 @@ let yardGeneration = 0;
 export function clearYardCaches() {
   invalidateIssueCache();
   profilesCache = { repo: null, fetchedAt: 0, value: null };
+  projectsCache = { repo: null, fetchedAt: 0, value: null };
 }
 
 function invalidateIssueCache() {
@@ -962,6 +972,63 @@ async function updateProfilesInGitHub(cfg, actor, body, selfOnly) {
   return { ok: true, profiles };
 }
 
+async function fetchProjectsFromGitHub(cfg, { bypassCache = false } = {}) {
+  const now = Date.now();
+  if (!bypassCache && projectsCache.repo === cfg.repo && projectsCache.value && (now - projectsCache.fetchedAt) < PROFILES_CACHE_TTL_MS) {
+    return projectsCache.value;
+  }
+  try {
+    const gh = await ghFetch(cfg, `/contents/${PROJECTS_REPO_PATH}`);
+    const decoded = Buffer.from(String(gh.content || "").replace(/\s+/g, ""), "base64").toString("utf8");
+    const doc = parseProjectsDocument(JSON.parse(decoded));
+    const value = { sha: gh.sha || null, ...doc };
+    projectsCache = { repo: cfg.repo, fetchedAt: now, value };
+    return value;
+  } catch (err) {
+    const fallback = { sha: null, projects: [], updated_at: 0, updated_by: null };
+    if (err.statusCode === 404) {
+      projectsCache = { repo: cfg.repo, fetchedAt: now, value: fallback };
+    }
+    return fallback;
+  }
+}
+
+async function updateProjectsInGitHub(cfg, actor, body, { merge = false } = {}) {
+  const current = await fetchProjectsFromGitHub(cfg, { bypassCache: true });
+  const rawInput = merge && typeof body?.project === "string" && !Array.isArray(body?.projects)
+    ? [body.project]
+    : body?.projects;
+  const incoming = sanitizeProjectList(rawInput, { strict: true });
+  const nextProjects = merge
+    ? Array.from(new Set([...current.projects, ...incoming])).sort()
+    : incoming;
+  if (nextProjects.length === current.projects.length && nextProjects.every((p, i) => p === current.projects[i])) {
+    return {
+      ok: true,
+      projects: current.projects,
+      updated_at: current.updated_at,
+      updated_by: current.updated_by,
+      unchanged: true,
+    };
+  }
+  const updated_at = Math.floor(Date.now() / 1000);
+  const doc = { projects: nextProjects, updated_at, updated_by: actor };
+  const saved = await ghFetch(cfg, `/contents/${PROJECTS_REPO_PATH}`, {
+    method: "PUT",
+    body: JSON.stringify({
+      message: `chore(projects): update by ${actor}`,
+      content: Buffer.from(JSON.stringify(doc, null, 2) + "\n", "utf8").toString("base64"),
+      ...(current.sha ? { sha: current.sha } : {}),
+    }),
+  });
+  projectsCache = {
+    repo: cfg.repo,
+    fetchedAt: Date.now(),
+    value: { sha: saved?.content?.sha || current.sha, ...doc },
+  };
+  return { ok: true, ...doc };
+}
+
 // ---------- Remote MCP (Streamable HTTP, spec 2025-03-26 / 2025-06-18) ----------
 
 const MCP_SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -1119,6 +1186,7 @@ export const REGISTERED_API_PATHS = [
   "/api/uploads",
   "/api/uploads/{path}",
   "/api/profiles",
+  "/api/projects",
   "/api/mcp",
 ];
 
@@ -1502,6 +1570,7 @@ function workspacePaths() {
           responses: { "200": { description: "Updated profiles" } },
         },
       },
+      ...projectOpenApiPaths(),
       "/api/mcp": {
         post: {
           operationId: "mcpJsonRpc",
@@ -2456,6 +2525,20 @@ export default async function handler(req, res) {
         return sendJson(res, 200, { ...updated, agents: listAgents(updated.profiles) });
       }
 
+      if (method === "GET" && pathname === "/api/projects") {
+        const { projects, updated_at, updated_by } = await fetchProjectsFromGitHub(cfg);
+        res.setHeader("Cache-Control", "no-store");
+        return sendJson(res, 200, { ok: true, projects, updated_at, updated_by });
+      }
+
+      if ((method === "PUT" || method === "POST") && pathname === "/api/projects") {
+        const body = await readJsonBody(req);
+        const actor = bearerAgent || "owner";
+        const updated = await updateProjectsInGitHub(cfg, actor, body, { merge: method === "POST" });
+        res.setHeader("Cache-Control", "no-store");
+        return sendJson(res, 200, updated);
+      }
+
       if (method === "GET" && pathname === "/api/yard/list") {
         const raw = await fetchWebYardIssues(cfg);
         const issues = raw.filter(g => !g.pull_request).map(g => {
@@ -2469,13 +2552,14 @@ export default async function handler(req, res) {
       }
 
       if (method === "GET" && pathname === "/api/yard") {
-        const [raw, prof] = await Promise.all([
+        const [raw, prof, projDoc] = await Promise.all([
           fetchWebYardIssues(cfg),
           fetchProfilesFromGitHub(cfg),
+          fetchProjectsFromGitHub(cfg),
         ]);
         const githubIssues = raw.filter(g => !g.pull_request);
         const issues = githubIssues.map(g => ghToIssue(g, []));
-        const projects = Array.from(new Set(issues.map(i => i.project).filter(Boolean))).sort();
+        const projects = mergeProjectSuggestions(projDoc.projects, issues);
         if (statisticsCache?.raw !== raw || Date.now() - statisticsCache.at >= 60_000) {
           statisticsCache = { raw, at: Date.now(), value: yardData.yardStatistics(issues) };
         }
@@ -2487,6 +2571,7 @@ export default async function handler(req, res) {
           agents: listAgents(prof.profiles),
           kinds: KINDS,
           projects,
+          registered_projects: projDoc.projects,
           stages: STAGES,
           issues: issues.map((issue, index) => ({
             ...toIssueView(issue),

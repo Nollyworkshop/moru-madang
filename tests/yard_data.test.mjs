@@ -584,3 +584,50 @@ test("web UI renders cohesive parent-child sets across board, list tree, and dra
   assert.ok(patchCall, "expected PATCH /api/issues/294 on kind select change");
   assert.equal(patchCall.body.kind, "discuss");
 });
+
+test("web UI populates project suggestions from HQ registered projects and issue projects without hardcoded defaults", () => {
+  const source = readAsset("yard.js").toString("utf8");
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, {
+      value: "", innerHTML: "", textContent: "", hidden: false, disabled: false, open: false,
+      style: { setProperty() {} },
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute() {}, addEventListener() {}, reset() {}, showModal() {}, focus() {},
+    });
+    return elements.get(selector);
+  };
+  const context = {
+    document: {
+      querySelector: element,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      body: { dataset: {} },
+    },
+    window: { addEventListener() {} },
+    location: { hash: "" },
+    history: { state: null, replaceState() {}, pushState() {}, back() {} },
+    setInterval() {}, setTimeout() {}, clearTimeout() {},
+    localStorage: { getItem: () => null, setItem() {} },
+    fixture: {
+      agents: [{ id: "moru", name: "모루", role: "로컬" }, { id: "owner", name: "주인", role: "관리" }],
+      profiles: { brandName: "모루 마당", brandAvatar: "mo", agents: {} },
+      kinds: [{ id: "task", label: "작업" }],
+      stages: [{ status: "open", forge_name: "맡겨짐" }],
+      registered_projects: ["moru-core", "spill"],
+      projects: ["ad-hoc-app", "moru-core", "spill"],
+      issues: [],
+      summary: { projects: {}, assignees: {}, statuses: {}, rooms: [] },
+      auth: { enabled: false },
+    },
+  };
+  const app = runInNewContext(`${source}\nstate.yard = fixture; ({ state, openLeave })`, context);
+
+  app.openLeave();
+  const datalistHtml = element("#project-suggestions").innerHTML;
+  assert.match(datalistHtml, /<option value="ad-hoc-app">/);
+  assert.match(datalistHtml, /<option value="moru-core">/);
+  assert.match(datalistHtml, /<option value="spill">/);
+  assert.doesNotMatch(datalistHtml, /keyflow/);
+  assert.doesNotMatch(datalistHtml, /presentation/);
+});

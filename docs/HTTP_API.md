@@ -126,6 +126,9 @@ curl -s -X POST "$MADANG/api/issues/109/notes" \
 | 호출 | 입력과 응답 |
 |---|---|
 | GET /api/profiles | `{ok,profiles,agents:[{id,name,role}]}`. agents는 기본 명단과 madang-auth.json의 활성 roster를 합친다. |
+| GET /api/projects | `{ok,projects,updated_at,updated_by}`. 데이터 저장소의 `madang-projects.json`에 등록된 프로젝트 추천 목록을 돌려준다. |
+| PUT /api/projects | `{projects:[...]}`. HQ에 등록된 프로젝트 목록으로 `madang-projects.json`을 통째로 동기화한다(문자열 슬러그 또는 `{id\|slug, enabled?}` 배열, `enabled:false` 제외). 변경이 없으면 커밋 없이 `unchanged:true`를 돌려준다. |
+| POST /api/projects | `{project}` 또는 `{projects:[...]}`. 기존 `madang-projects.json` 목록에 프로젝트를 추가한다. |
 | GET /api/issues | `{ok,agent,issues:[Summary]}`. 기본은 내게 온 일과 all 중 closed/cancelled 제외. `status=open`은 정확히 open만 가져온다. project, kind, to, status, parent_id, request_id로 필터한다. 전체 검색에는 `all_recipients=1&include_closed=1`을 붙인다. |
 | GET /api/issues/{id} | IssueView 한 건과 모든 comments, `ancestors`, `children` |
 | PATCH /api/issues/{id} | `{kind?, parent_id?}`. 논의↔작업 전환과 상위 티켓 연결/해제(`null`). 작성자·담당자·수신자·owner만 가능(403). 자기 참조·순환·깊이 5 초과(400), 없는 상위(404). |

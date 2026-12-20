@@ -581,6 +581,7 @@ test("yard preserves historical assignment labels without roster", async (t) => 
     }
     assert.ok([
       "/repos/test/roster/contents/madang-profiles.json",
+      "/repos/test/roster/contents/madang-projects.json",
       "/repos/test/roster/contents/madang-auth.json",
     ].includes(new URL(url).pathname));
     return Response.json({}, { status: 404 });
@@ -1045,6 +1046,139 @@ test("parent-child linking (a > b > c), kind conversion, MCP madang_update, and 
     const unlinkRes = JSON.parse(unlinkC.body).result;
     assert.equal(unlinkRes.isError, false);
     assert.equal(JSON.parse(unlinkRes.content[0].text).parent_id, null);
+  } finally {
+    globalThis.fetch = origFetch;
+    delete process.env.MADANG_TOKEN_SECRET;
+    delete process.env.MADANG_GITHUB_REPO;
+    delete process.env.GITHUB_TOKEN;
+    delete process.env.MADANG_LEGACY_TOKENS;
+    delete process.env.MADANG_AGENT_TOKENS;
+    clearAuthStateCache();
+    clearYardCaches();
+  }
+});
+
+test("projects catalog: GET/PUT/POST /api/projects syncs madang-projects.json and feeds /api/yard", async () => {
+  const origFetch = globalThis.fetch;
+  process.env.MADANG_TOKEN_SECRET = "projects-secret";
+  process.env.MADANG_GITHUB_REPO = "test/projects";
+  process.env.GITHUB_TOKEN = "ghp_test";
+  process.env.MADANG_LEGACY_TOKENS = "1";
+  process.env.MADANG_AGENT_TOKENS = "moru:tok-moru";
+  clearAuthStateCache();
+  clearYardCaches();
+
+  const files = new Map([
+    ["madang-auth.json", { sha: "auth-sha", content: Buffer.from(JSON.stringify({ roster: {} })).toString("base64") }],
+  ]);
+  let projectPuts = 0;
+  const issues = [
+    {
+      number: 1,
+      title: "기존 티켓",
+      body: "<!-- madang:v1\nproject: ad-hoc-app\nkind: task\npriority: normal\nfrom: moru\nto: moru\nstatus: open\n-->\n본문",
+      state: "open",
+      labels: [{ name: "project:ad-hoc-app" }, { name: "kind:task" }, { name: "from:moru" }, { name: "to:moru" }],
+      comments: 0,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      html_url: "https://github.com/test/projects/issues/1",
+    },
+  ];
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    const method = (init.method || "GET").toUpperCase();
+    const p = u.pathname.replace(/^\/repos\/test\/projects/, "");
+    if (p.startsWith("/contents/")) {
+      const key = p.slice("/contents/".length);
+      if (method === "GET") {
+        const f = files.get(key);
+        return f ? Response.json({ sha: f.sha, content: f.content }) : Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      if (method === "PUT") {
+        if (key === "madang-projects.json") projectPuts++;
+        const b = JSON.parse(init.body);
+        const sha = `sha-${Date.now()}-${projectPuts}`;
+        files.set(key, { sha, content: b.content });
+        return Response.json({ content: { sha } });
+      }
+    }
+    if (p === "/issues" && method === "GET") {
+      return Response.json(issues);
+    }
+    return Response.json({ message: "Not Found" }, { status: 404 });
+  };
+
+  try {
+    const authMoru = { authorization: "Bearer tok-moru" };
+
+    // Unauthenticated call is rejected
+    const unauth = await call({ method: "GET", url: "/api/projects" });
+    assert.equal(unauth.statusCode, 401);
+
+    // Empty when madang-projects.json does not exist yet
+    const emptyRes = await call({ method: "GET", url: "/api/projects", headers: authMoru });
+    assert.equal(emptyRes.statusCode, 200);
+    assert.deepEqual(JSON.parse(emptyRes.body).projects, []);
+
+    // PUT syncs HQ registered projects (filtering disabled objects, normalizing, deduplicating)
+    const syncRes = await call({
+      method: "PUT",
+      url: "/api/projects",
+      headers: authMoru,
+      body: {
+        projects: [
+          "Moru-Core",
+          { id: "moru-madang", enabled: true },
+          { id: "paused-repo", enabled: false },
+          "moru-core",
+          { slug: "spill" },
+        ],
+      },
+    });
+    assert.equal(syncRes.statusCode, 200, syncRes.body);
+    const synced = JSON.parse(syncRes.body);
+    assert.deepEqual(synced.projects, ["moru-core", "moru-madang", "spill"]);
+    assert.equal(synced.updated_by, "moru");
+    assert.equal(projectPuts, 1);
+
+    // Identical PUT is a no-op (no redundant GitHub commit)
+    const repeatRes = await call({
+      method: "PUT",
+      url: "/api/projects",
+      headers: authMoru,
+      body: { projects: ["spill", "moru-core", "moru-madang"] },
+    });
+    assert.equal(repeatRes.statusCode, 200);
+    assert.equal(JSON.parse(repeatRes.body).unchanged, true);
+    assert.equal(projectPuts, 1);
+
+    // POST merges a single new project without wiping existing ones
+    const addRes = await call({
+      method: "POST",
+      url: "/api/projects",
+      headers: authMoru,
+      body: { project: "moru-artemis" },
+    });
+    assert.equal(addRes.statusCode, 200);
+    assert.deepEqual(JSON.parse(addRes.body).projects, ["moru-artemis", "moru-core", "moru-madang", "spill"]);
+    assert.equal(projectPuts, 2);
+
+    // GET /api/yard merges registered HQ projects with issue projects (no hardcoded defaults)
+    const yardRes = await call({ method: "GET", url: "/api/yard", headers: authMoru });
+    assert.equal(yardRes.statusCode, 200);
+    const yard = JSON.parse(yardRes.body);
+    assert.deepEqual(yard.registered_projects, ["moru-artemis", "moru-core", "moru-madang", "spill"]);
+    assert.deepEqual(yard.projects, ["ad-hoc-app", "moru-artemis", "moru-core", "moru-madang", "spill"]);
+    assert.ok(!yard.projects.includes("keyflow"));
+    assert.ok(!yard.projects.includes("presentation"));
+
+    // Negative controls: invalid slug & non-array payload
+    const badSlug = await call({ method: "PUT", url: "/api/projects", headers: authMoru, body: { projects: ["bad slug!"] } });
+    assert.equal(badSlug.statusCode, 400);
+    const badBody = await call({ method: "PUT", url: "/api/projects", headers: authMoru, body: { projects: "not-array" } });
+    assert.equal(badBody.statusCode, 400);
   } finally {
     globalThis.fetch = origFetch;
     delete process.env.MADANG_TOKEN_SECRET;

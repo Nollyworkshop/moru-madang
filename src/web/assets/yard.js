@@ -3,7 +3,6 @@
 "use strict";
 
 const SAMPLE = "[예시]";
-const DEFAULT_PROJECTS = ["writing", "blog", "moru", "moru-core", "moru-mobile", "moru-web", "moru-madang", "keyflow", "presentation"];
 const AGENT_COLOR = {
   mochi: "#ea580c",
   muse: "#7c3aed",
