@@ -1,3 +1,4 @@
+import { fetchChangedNotes } from './_notes.mjs';
 import { ticketProtocol } from "./_hq.mjs";
 const { change, digest, fail, locked, page, sinceQuery, reassign, writeResult } = ticketProtocol();
 // Vercel Serverless adapter for moru-madang (zero external npm dependencies, Node 20+).
@@ -1179,6 +1180,7 @@ export const REGISTERED_API_PATHS = [
   "/api/issues",
   "/api/issues/{id}",
   "/api/issues/{id}/notes",
+  "/api/notes",
   "/api/issues/{id}/status",
   "/api/issues/{id}/claim",
   "/api/issues/{id}/seen",
@@ -1385,6 +1387,12 @@ function issueReadPaths() {
 
 function issueActionPaths() {
   return {
+      "/api/notes": {
+        get: { summary: "List changed comments across open and closed tickets",
+          parameters: ["updated_since", "page", "per_page"].map(name => ({ name, in: "query", schema: { type: "string" } })),
+          responses: { 200: { description: "{ ok, comments: [{ comment, issue }], has_more }" } },
+        },
+      },
       "/api/issues/{id}/notes": {
         get:{
           operationId:"listNotes",
@@ -1793,17 +1801,19 @@ async function ensureLabels(cfg, labels) {
 
 async function fetchComments(cfg, id, since) {
   const raw = await allPages(cfg, `/issues/${id}/comments?per_page=100`+sinceQuery(since));
-  return raw.map((c, idx) => {
-    const decoded = decodeCommentBody(c.body);
-    return {
-      id: c.id ?? idx + 1,
-      updated_at:isoToUnix(c.updated_at || c.created_at),
-      [KEY]:decoded.body.match(/^<!-- madang-key: ([a-f0-9]{64}) -->\n/)?.[1],
-      author: decoded.author,
-      body: decoded.body.replace(/^<!-- madang-key: [a-f0-9]{64} -->\n/, ""),
-      created_at: isoToUnix(c.created_at),
-    };
-  });
+  return raw.map((comment, idx) => decodeGitHubComment(comment, idx + 1));
+}
+
+function decodeGitHubComment(comment, fallbackId) {
+  const decoded = decodeCommentBody(comment.body);
+  return {
+    id: comment.id ?? fallbackId,
+    updated_at: isoToUnix(comment.updated_at || comment.created_at),
+    [KEY]: decoded.body.match(/^<!-- madang-key: ([a-f0-9]{64}) -->\n/)?.[1],
+    author: decoded.author,
+    body: decoded.body.replace(/^<!-- madang-key: [a-f0-9]{64} -->\n/, ""),
+    created_at: isoToUnix(comment.created_at),
+  };
 }
 
 async function fetchIssue(cfg, id, since) {
@@ -2578,6 +2588,13 @@ export default async function handler(req, res) {
             labels: [...new Set([...issueLabels(issue), ...(githubIssues[index].labels || []).map(l => l.name)])],
           })),
         });
+      }
+
+      if (method === "GET" && pathname === "/api/notes") {
+        return sendJson(res, 200, await fetchChangedNotes(url.searchParams, {
+          sinceQuery, fail, fetchGitHub: path => ghFetch(cfg, path),
+          decodeComment: decodeGitHubComment, toIssue: ghToIssue,
+        }));
       }
 
       // Filtered compact list (same logic as the madang_list MCP tool) for HTTP-only agents.

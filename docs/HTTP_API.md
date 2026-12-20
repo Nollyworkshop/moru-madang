@@ -133,6 +133,7 @@ curl -s -X POST "$MADANG/api/issues/109/notes" \
 | GET /api/issues/{id} | IssueView 한 건과 모든 comments, `ancestors`, `children` |
 | PATCH /api/issues/{id} | `{kind?, parent_id?}`. 논의↔작업 전환과 상위 티켓 연결/해제(`null`). 작성자·담당자·수신자·owner만 가능(403). 자기 참조·순환·깊이 5 초과(400), 없는 상위(404). |
 | GET /api/issues/{id}/notes | `{ok,version,comments:[{id,author,body,created_at,updated_at}]}` |
+| GET /api/notes | `{ok,comments:[{comment,issue}],has_more}`. Repository-wide changes across open and closed tickets, excluding pull requests. Requires `updated_since` and accepts `page` and `per_page`. Continue while `has_more` is true, even on an empty page. |
 | POST /api/issues | `{title,to:["design"],body?,project?,parent_id?,kind?,priority?,request_id?,due?}`. request_id는 1~256자 추적용 문자열. 새로 만들면 201, 재시도는 200. 둘 다 IssueView. |
 | POST /api/issues/{id}/notes | `{body}` |
 | POST /api/issues/{id}/status | `{status,result?}`. open → in_progress 또는 cancelled, in_progress → closed 또는 cancelled, closed/cancelled → open. 닫기·취소·재개는 작성자 또는 owner. |
