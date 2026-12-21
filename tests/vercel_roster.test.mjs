@@ -2,6 +2,7 @@
 // Runs in its own process so the in-memory roster doesn't leak into other test files.
 import assert from "node:assert/strict";
 import test from "node:test";
+import vm from "node:vm";
 import handler, { applyRoster, clearAuthStateCache, clearYardCaches, listAgents, signSession } from "../api/index.mjs";
 
 function mockRes() {
@@ -25,7 +26,7 @@ async function call(req) {
 // Small in-memory stand-in for the GitHub REST endpoints Madang uses.
 function mockGitHub() {
   const files = new Map();
-  files.set("madang-auth.json", { sha: "seed", content: Buffer.from(JSON.stringify({ roster: { duet: { name: "Duet" }, bird: { name: "Bird" }, design: { name: "Designer", role: "UI/UX" }, pickle: { name: "Pickle", role: "Agent" }, gemini: { name: "Gemini", role: "Illustration" } } })).toString("base64") });
+  files.set("madang-auth.json", { sha: "seed", content: Buffer.from(JSON.stringify({ roster: { moru: { name: "Moru" }, duet: { name: "Duet" }, bird: { name: "Bird" }, design: { name: "Designer", role: "UI/UX" }, pickle: { name: "Pickle", role: "Agent" }, gemini: { name: "Gemini", role: "Illustration" } } })).toString("base64") });
   const issues = [];
   const comments = new Map();
   const toLabels = names => (names || []).map(name => ({ name }));
@@ -109,13 +110,15 @@ test("applyRoster keeps built-ins, appends valid roster agents, keeps owner last
       gone: { name: "지운 에이전트", removed: true },
     });
     const ids = agents.map(a => a.id);
-    assert.deepEqual(ids, ["moru", "gherkin", "owner"]);
+    assert.deepEqual(ids, ["gherkin", "owner"]);
     assert.equal(agents.find(a => a.id === "owner").name, "주인");
     assert.equal(agents.find(a => a.id === "gherkin").name, "피클");
+    const withActiveAuth = applyRoster({}, { moru: { ver: 1, revoked: false }, oldbot: { ver: 1, revoked: true } });
+    assert.deepEqual(withActiveAuth.map(a => a.id), ["moru", "owner"]);
   } finally {
     applyRoster({});
   }
-  assert.deepEqual(listAgents().map(a => a.id), ["moru", "owner"]);
+  assert.deepEqual(listAgents().map(a => a.id), ["owner"]);
 });
 
 test("owner issues a key on the web, gherkin joins and uses the HTTP API end to end", async t => {
@@ -519,4 +522,34 @@ test("claimant or owner hands over and releases a claim; others cannot take it",
   await post("moru", "/api/issues/1/status", { status: "in_progress" });
   await post("moru", "/api/issues/1/status", { status: "closed" });
   await claim("moru", null, 409); // finished work keeps its claimant
+});
+
+test("join-key UI builds a ready-to-paste AI invite prompt for new and returning agents", () => {
+  const src = readFileSync(new URL("../src/web/assets/yard-profile-editor.js", import.meta.url), "utf8");
+  const noopEl = () => ({ addEventListener() {}, close() {}, querySelector() { return null; } });
+  const ctx = vm.createContext({
+    $: noopEl,
+    esc: s => String(s ?? ""),
+    location: { origin: "https://moru-madang-beta.vercel.app" },
+  });
+  vm.runInContext(src, ctx);
+
+  const fresh = ctx.buildAgentInvitePrompt({
+    code: "ABCD-2345",
+    token_endpoint: "https://moru-madang-beta.vercel.app/api/oauth/token",
+  }, null);
+  assert.match(fresh, /POST https:\/\/moru-madang-beta\.vercel\.app\/api\/oauth\/token/);
+  assert.match(fresh, /"grant_type": "urn:madang:pairing"/);
+  assert.match(fresh, /"code": "ABCD-2345"/);
+  assert.match(fresh, /"agent_id":/);
+  assert.match(fresh, /https:\/\/moru-madang-beta\.vercel\.app\/api\/openapi\.json/);
+  assert.match(fresh, /https:\/\/moru-madang-beta\.vercel\.app\/api\/mcp/);
+
+  const reconnect = ctx.buildAgentInvitePrompt({
+    code: "WXYZ-6789",
+    token_endpoint: "https://moru-madang-beta.vercel.app/api/oauth/token",
+  }, "muse");
+  assert.match(reconnect, /`muse`/);
+  assert.match(reconnect, /"code": "WXYZ-6789"/);
+  assert.doesNotMatch(reconnect, /"agent_id":/);
 });

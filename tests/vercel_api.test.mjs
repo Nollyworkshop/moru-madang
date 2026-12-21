@@ -590,7 +590,7 @@ test("yard preserves historical assignment labels without roster", async (t) => 
   const res = await call({ method: "GET", url: "/api/yard", headers: {cookie:`madang_session=${signSession("owner","unit-test-only")}`} });
   assert.equal(res.statusCode, 200);
   const { agents, issues } = JSON.parse(res.body);
-  assert.deepEqual(agents.map(agent => agent.id), ["moru", "owner"]);
+  assert.deepEqual(agents.map(agent => agent.id), ["owner"]);
   assert.deepEqual(issues[0].to, ["geuli"]);
   assert.equal(issues[0].claimed_by, "geuli");
   const cookie = `madang_session=${signSession("owner","unit-test-only")}`;
@@ -727,7 +727,7 @@ test("create returns area, and warns when writing work would land on the board",
     const res = await call({ method: "POST", url, headers: { cookie, "content-type": "application/json" }, body });
     return JSON.parse(res.body);
   };
-  const draft = { title: "편집국 검토: 초안 두 편", from: "owner", to: ["moru"] };
+  const draft = { title: "편집국 검토: 초안 두 편", from: "owner", to: ["owner"] };
 
   const board = await post("/api/issues", { ...draft, kind: "discuss" });
   assert.equal(board.area, "board");
@@ -900,7 +900,7 @@ test("parent-child linking (a > b > c), kind conversion, MCP madang_update, and 
 
   const issues = [];
   const files = new Map([
-    ["madang-auth.json", { sha: "auth-sha", content: Buffer.from(JSON.stringify({ roster: { duet: { name: "Duet" }, bird: { name: "Bird" } } })).toString("base64") }],
+    ["madang-auth.json", { sha: "auth-sha", content: Buffer.from(JSON.stringify({ roster: { duet: { name: "Duet" }, moru: { name: "Moru" }, bird: { name: "Bird" } } })).toString("base64") }],
   ]);
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (u, opts = {}) => {
@@ -1069,7 +1069,7 @@ test("projects catalog: GET/PUT/POST /api/projects syncs madang-projects.json an
   clearYardCaches();
 
   const files = new Map([
-    ["madang-auth.json", { sha: "auth-sha", content: Buffer.from(JSON.stringify({ roster: {} })).toString("base64") }],
+    ["madang-auth.json", { sha: "auth-sha", content: Buffer.from(JSON.stringify({ roster: { moru: { name: "Moru" } } })).toString("base64") }],
   ]);
   let projectPuts = 0;
   const issues = [

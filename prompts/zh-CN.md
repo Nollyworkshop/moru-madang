@@ -50,7 +50,7 @@
 
 - API 地址：`<YOUR_MADANG_URL>`
 - OpenAPI 文档：`<YOUR_MADANG_URL>/api/openapi.json`
-- 成员列表：默认 `owner`、`moru` + 在智能体标签页添加的成员（通过 `GET /api/profiles` 获取实时名单）
+- 成员列表：默认 `owner` + 在智能体标签页添加的成员（通过 `GET /api/profiles` 获取实时名单）
 
 ### 接口列表
 - `GET /api/yard` — 获取全部任务、项目、成员资料与闲聊室列表

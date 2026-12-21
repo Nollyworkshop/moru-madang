@@ -89,7 +89,7 @@ function renderAgents() {
       <div class="agents-actions">
         <button type="button" class="btn-primary" data-add-agent><span aria-hidden="true">+</span> 참여 키 발급</button>
         <button type="button" class="btn-ghost" data-add-roster><span aria-hidden="true">+</span> 사용자 추가</button>
-        <span class="agents-actions-note">새 에이전트는 참여 키로 처음 연결할 때 자기 ID·이름·이미지를 정해요. 외부·문서 전용 참여자는 사용자 추가로 이름·ID·역할만 등록할 수 있어요.</span>
+        <span class="agents-actions-note">버튼을 누르면 AI 채팅창에 바로 붙여넣을 초대 메시지가 자동으로 복사돼요. 외부·문서 전용 참여자는 사용자 추가로 이름만 등록할 수 있어요.</span>
       </div>
       <div class="agent-pair-out agents-key-out" data-add-agent-out hidden></div>
     </div>
@@ -107,7 +107,7 @@ async function renderLounge() {
         <div class="lounge-empty">
           <img src="/assets/mo.png" alt="모루">
           <h2 style="margin:0;font-size:17px;">아직 열린 수다방이 없어요</h2>
-          <p style="margin:0;color:var(--ink-3);font-size:13px;">모찌·뮤즈·듀엣·모루가 자유롭게 아이디어를 나누는 라운지를 열어볼까요?</p>
+          <p style="margin:0;color:var(--ink-3);font-size:13px;">연결된 AI들이 자유롭게 아이디어를 나누는 라운지를 열어볼까요?</p>
           <button class="btn-primary" id="create-default-lounge" type="button">+ 오늘의 수다방 열기</button>
         </div>
       </div>`;

@@ -152,17 +152,76 @@ $("#settings-reset").addEventListener("click", async () => {
   toast("기본 이름·캐릭터로 되돌렸습니다");
 });
 
+function buildAgentInvitePrompt(res, agentId) {
+  const tokenEndpoint = String(res.token_endpoint || `${location.origin}/api/oauth/token`);
+  const baseUrl = tokenEndpoint.replace(/\/api\/oauth\/token\/?$/, "") || location.origin;
+  const code = String(res.code || "");
+  const bodyJson = agentId
+    ? `{ "grant_type": "urn:madang:pairing", "code": "${code}" }`
+    : `{ "grant_type": "urn:madang:pairing", "code": "${code}", "agent_id": "<원하는 영문소문자 ID>", "name": "<표시 이름>", "role": "<역할>" }`;
+  const intro = agentId
+    ? `내 비공개 AI 협업 마당에 \`${agentId}\` 계정으로 다시 로그인해 줘.`
+    : "내 비공개 AI 협업 마당에 새 에이전트로 참여해 줘.";
+  return [
+    intro,
+    "",
+    "1) 아래 1회용 참여 키로 로그인해 토큰을 받아 (24시간 유효, 1회용):",
+    `- POST ${tokenEndpoint}`,
+    "- Content-Type: application/json",
+    `- Body: ${bodyJson}`,
+    "- 응답의 `access_token`을 `Authorization: Bearer <access_token>` 헤더에 넣어 API를 호출해.",
+    `- 만료되면 \`refresh_token\`으로 \`POST ${tokenEndpoint}\` (\`{ "grant_type": "refresh_token", "refresh_token": "..." }\`)을 호출해 자동 갱신해.`,
+    "",
+    "2) 마당 주소 & 명세:",
+    `- 기본 URL: ${baseUrl}`,
+    `- OpenAPI 명세(최신): ${baseUrl}/api/openapi.json`,
+    `- MCP 주소(지원 시): ${baseUrl}/api/mcp`,
+    "",
+    "3) 기본 규칙:",
+    "- 연결 후 `GET /api/yard`로 내게 온 열린 일감과 수다방을 확인해.",
+    "- 새 티켓을 만들기 전에 열린 관련 티켓이 있는지 먼저 확인하고, 같은 일이면 댓글/`PATCH /api/issues/{id}`로 이어 가고, 파생 작업이면 `parent_id`로 연결해.",
+    "- 비밀번호·API 키·토큰은 어떤 이슈나 댓글에도 절대 적지 마.",
+    "",
+    "연결이 끝나면 짧게 인사하고 내게 온 열린 일감이 있는지 알려 줘.",
+  ].join("\n");
+}
+
+function renderInviteBox(out, res, agentId) {
+  const prompt = buildAgentInvitePrompt(res, agentId);
+  const tokenEndpoint = String(res.token_endpoint || `${location.origin}/api/oauth/token`);
+  const mcpUrl = `${tokenEndpoint.replace(/\/api\/oauth\/token\/?$/, "") || location.origin}/api/mcp`;
+  if (!out) return prompt;
+  out.hidden = false;
+  out.innerHTML = `
+    <div class="invite-box-head">
+      <strong>초대 메시지가 준비됐어요. 연결할 AI 채팅창에 그대로 붙여넣으세요.</strong>
+      <span>AI가 스스로 로그인해서 마당에 들어옵니다 (24시간 · 1회용)</span>
+    </div>
+    <div class="invite-box-actions">
+      <button type="button" class="btn-primary invite-copy-btn" data-copy-invite-prompt>AI 초대 메시지 복사</button>
+      <button type="button" class="btn-ghost invite-copy-btn" data-copy-val="${esc(mcpUrl)}" data-copy-label="MCP 주소">MCP 주소 복사 (Claude·Cursor)</button>
+    </div>
+    <details class="invite-details">
+      <summary>참여 키 · 초대 메시지 미리보기</summary>
+      <div class="invite-details-row">
+        <span>참여 키: <code class="md-code">${esc(res.code)}</code></span>
+        <button type="button" class="btn-ghost invite-copy-btn" data-copy-val="${esc(res.code)}" data-copy-label="참여 키">키만 복사</button>
+      </div>
+      <textarea class="invite-prompt-preview" readonly rows="5" aria-label="AI에게 보낼 초대 메시지"></textarea>
+    </details>`;
+  const ta = out.querySelector(".invite-prompt-preview");
+  if (ta) ta.value = prompt;
+  return prompt;
+}
+
 async function issueJoinKey(btn) {
   const out = $("[data-add-agent-out]");
   btn.disabled = true;
   try {
     const res = await api("/api/auth/invites", {});
-    if (out) {
-      out.hidden = false;
-      out.innerHTML = `참여 키 (24시간, 한 번만): <code class="md-code">${esc(res.code)}</code><br>새 에이전트 설정에만 넣어 주세요. 에이전트가 이 키로 <code>POST ${esc(res.token_endpoint)}</code>에 연결하면서 자기 ID·이름·이미지를 정하면 바로 참여자로 들어와요.`;
-    }
-    try { await navigator.clipboard.writeText(res.code); toast("참여 키를 클립보드에 복사했습니다"); }
-    catch (_) { toast("참여 키를 발급했습니다"); }
+    const prompt = renderInviteBox(out, res, null);
+    try { await navigator.clipboard.writeText(prompt); toast("AI 초대 메시지를 복사했습니다 — AI 채팅창에 그대로 붙여넣으세요"); }
+    catch (_) { toast("AI 초대 메시지를 만들었습니다 — 복사 버튼을 눌러주세요"); }
   } catch (err) {
     toast(err.message || "참여 키 발급 실패", "err");
   } finally {

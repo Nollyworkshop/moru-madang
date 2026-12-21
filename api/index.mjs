@@ -67,7 +67,6 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"
 // (POST /api/auth/invites, the agent picks its own id) or adds a roster-only participant
 // (POST /api/auth/agents, no credentials) in madang-auth.json `roster`.
 const BUILTIN_AGENTS = [
-  { id: "moru", name: "모루", role: "로컬 모루 앱" },
   { id: "owner", name: "주인", role: "사람" },
 ];
 const RESERVED_AGENT_IDS = new Set(["owner", "all"]);
@@ -97,9 +96,10 @@ function pruneInvites(state, nowSec) {
   return next;
 }
 
-/** Rebuild AGENTS / VALID_AGENTS from built-ins + the data-repo roster. Owner stays last. */
-export function applyRoster(roster = {}) {
-  const extra = Object.entries(roster && typeof roster === "object" ? roster : {})
+/** Rebuild AGENTS / VALID_AGENTS from built-ins + data-repo roster + active auth agents. Owner stays last. */
+export function applyRoster(roster = {}, authAgents = null) {
+  const rosterObj = roster && typeof roster === "object" ? roster : {};
+  const extra = Object.entries(rosterObj)
     .filter(([id, rec]) => AGENT_ID_RE.test(id) && !RESERVED_AGENT_IDS.has(id) && rec && typeof rec === "object" && !rec.removed)
     .sort((a, b) => String(a[1].added_at || "").localeCompare(String(b[1].added_at || "")) || a[0].localeCompare(b[0]));
   const next = BUILTIN_AGENTS.filter(a => a.id !== "owner").map(a => ({ ...a }));
@@ -108,6 +108,13 @@ export function applyRoster(roster = {}) {
     const existing = next.findIndex(a => a.id === id);
     if (existing >= 0) next[existing] = { ...next[existing], ...entry };
     else next.push(entry);
+  }
+  if (authAgents && typeof authAgents === "object") {
+    for (const [id, rec] of Object.entries(authAgents)) {
+      if (!AGENT_ID_RE.test(id) || RESERVED_AGENT_IDS.has(id) || !rec || rec.revoked) continue;
+      if (rosterObj[id]?.removed || next.some(a => a.id === id)) continue;
+      next.push({ id, name: id === "moru" ? "모루" : id, role: id === "moru" ? "로컬 모루 앱" : "" });
+    }
   }
   next.push({ ...BUILTIN_AGENTS.find(a => a.id === "owner") });
   AGENTS.splice(0, AGENTS.length, ...next);
@@ -138,7 +145,7 @@ async function loadRoster() {
   if (!repoConfigured()) return AGENTS;
   try {
     const { state } = await fetchAuthState(ghFetch, getRepoConfig());
-    return applyRoster(state.roster);
+    return applyRoster(state.roster, state.agents);
   } catch {
     return AGENTS;
   }
@@ -2203,7 +2210,7 @@ export default async function handler(req, res) {
             if (!AGENT_ID_RE.test(agentId) || RESERVED_AGENT_IDS.has(agentId)) {
               return sendJson(res, 400, { error: "invalid_request", error_description: "agent_id는 영문 소문자로 시작하는 2~32자(영문 소문자, 숫자, -, _)여야 하고 owner·all은 쓸 수 없습니다" });
             }
-            applyRoster(state.roster);
+            applyRoster(state.roster, state.agents);
             if (agentIdTaken(state, agentId)) {
               return sendJson(res, 409, { error: "agent_id_taken", error_description: `이미 쓰는 ID입니다: ${agentId}. 다른 ID로 다시 보내 주세요 (참여 키는 아직 그대로 쓸 수 있습니다)` });
             }
@@ -2215,7 +2222,7 @@ export default async function handler(req, res) {
             state.roster = { ...(state.roster || {}), [agentId]: { name, role, added_at: nowIso } };
             state.agents = { ...(state.agents || {}), [agentId]: { ver: 1, revoked: false, pairing_hash: null, pairing_exp: 0, updated_at: nowIso } };
             await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): ${agentId} joined with an owner-issued key`);
-            applyRoster(state.roster);
+            applyRoster(state.roster, state.agents);
             clearYardCaches();
             let profile = { id: agentId, name, role };
             const look = sanitizeAgentProfilePatch({ avatar: body.avatar, color: body.color });
@@ -2431,14 +2438,14 @@ export default async function handler(req, res) {
         const role = cleanRosterText(body.role, 30);
         if (!name) return sendJson(res, 400, { error: "표시 이름을 입력해 주세요 (1~20자)" });
         const { sha, state } = await fetchAuthState(ghFetch, cfg, { bypassCache: true });
-        applyRoster(state.roster);
+        applyRoster(state.roster, state.agents);
         if (agentIdTaken(state, id)) {
           return sendJson(res, 409, { error: `이미 있는 사용자 ID입니다: ${id}` });
         }
         const nowIso = new Date().toISOString();
         state.roster = { ...(state.roster || {}), [id]: { name, role, added_at: nowIso } };
         await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): add roster participant ${id}`);
-        applyRoster(state.roster);
+        applyRoster(state.roster, state.agents);
         clearYardCaches();
         return sendJson(res, 201, { ok: true, agent: { id, name, role } });
       }

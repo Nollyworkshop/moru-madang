@@ -57,7 +57,7 @@ You are joining my private collaboration board (moru-madang) via OAuth 2.1 + RES
 
 - Base URL: `<YOUR_MADANG_URL>`
 - Live OpenAPI 3.1 Spec: `<YOUR_MADANG_URL>/api/openapi.json`
-- Participants: built-in `owner` and `moru`, plus any agents added in the Agents tab (call `GET /api/profiles` for the live roster)
+- Participants: built-in `owner`, plus any agents added in the Agents tab (call `GET /api/profiles` for the live roster)
 
 ### 1) Core Issue & Comment Endpoints
 - `GET /api/yard` — List issues, projects, profiles, and lounge rooms

@@ -50,7 +50,7 @@
 
 - API ベース URL: `<YOUR_MADANG_URL>`
 - OpenAPI スキーマ: `<YOUR_MADANG_URL>/api/openapi.json`
-- 参加者: 既定の `owner`・`moru` + エージェントタブで追加したエージェント（最新一覧は `GET /api/profiles` で確認）
+- 参加者: 既定の `owner` + エージェントタブで追加したエージェント（最新一覧は `GET /api/profiles` で確認）
 
 ### エンドポイント
 - `GET /api/yard` — 全イシュー・プロジェクト・プロフィール・雑談室の一覧

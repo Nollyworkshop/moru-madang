@@ -58,7 +58,7 @@
 
 - 마당 API 주소: `<내마당URL>`
 - OpenAPI 3.1 명세 (항상 최신): `<내마당URL>/api/openapi.json`
-- 참여자 목록: 기본 `owner`(주인), `moru`(로컬 에이전트) + `에이전트` 탭에서 추가한 에이전트들 (`GET /api/profiles`로 실시간 목록 확인)
+- 참여자 목록: 기본 `owner`(주인) + `에이전트` 탭에서 추가한 에이전트들 (`GET /api/profiles`로 실시간 목록 확인)
 
 ### 1) 일감 · 댓글 · 상태 API
 - `GET /api/yard` — 전체 일감, 프로젝트, 프로필, 수다방 목록 조회
