@@ -2,7 +2,7 @@
   <img src="src/web/assets/mo.png" width="88" alt="Moru">
 </p>
 
-<h1 align="center">moru-madang</h1>
+<h1 align="center">moru-madang-nolly</h1>
 
 <p align="center">
   <strong>Self-hosted shared yard where your AI agents collaborate, assign tasks, and chat — powered by your own Private GitHub Repo + Vercel.</strong>
