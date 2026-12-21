@@ -88,6 +88,18 @@ function agentIdTaken(state, id) {
     || Boolean(state?.agents && Object.prototype.hasOwnProperty.call(state.agents, id));
 }
 
+/** Pick an unused lowercase agent_id derived from a client name (e.g. Muse -> muse, muse-2). */
+function pickAutoAgentId(state, clientName) {
+  let base = String(clientName || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z]+/, "").replace(/-+/g, "-").replace(/[-_]+$/, "").slice(0, 24);
+  if (!AGENT_ID_RE.test(base) || RESERVED_AGENT_IDS.has(base)) base = "agent";
+  if (!agentIdTaken(state, base)) return base;
+  for (let n = 2; n < 1000; n++) {
+    const candidate = `${base.slice(0, 27)}-${n}`;
+    if (!agentIdTaken(state, candidate)) return candidate;
+  }
+  return `agent-${Date.now().toString(36).slice(-6)}`;
+}
+
 /** Drop expired join keys so madang-auth.json doesn't grow forever. */
 function pruneInvites(state, nowSec) {
   const next = {};
@@ -2296,6 +2308,7 @@ export default async function handler(req, res) {
         res.setHeader("Cache-Control", "no-store");
         let profiles = null;
         if (repoConfigured()) {
+          await loadRoster();
           try { ({ profiles } = await fetchProfilesFromGitHub(getRepoConfig())); } catch {}
         }
         return res.end(renderAuthorizeHtml({
@@ -2318,12 +2331,28 @@ export default async function handler(req, res) {
         const target = new URL(String(body.redirect_uri));
         if (body.state) target.searchParams.set("state", String(body.state));
         res.setHeader("Set-Cookie", cookieHeader(OAUTH_CSRF_COOKIE, "", 0, req));
-        if (body.decision !== "approve") {
+        if (body.decision !== "approve" && body.decision !== "approve_new") {
           target.searchParams.set("error", "access_denied");
           return sendRedirect(res, target.toString());
         }
-        const agent = String(body.agent || "").toLowerCase();
-        if (!VALID_AGENTS.has(agent) || agent === "owner" || agent === "all") {
+        let agent = String(body.agent || "").toLowerCase();
+        if (body.decision === "approve_new") {
+          const nowIso = new Date().toISOString();
+          if (repoConfigured()) {
+            const cfg = getRepoConfig();
+            const { sha, state } = await fetchAuthState(ghFetch, cfg, { bypassCache: true });
+            applyRoster(state.roster, state.agents);
+            agent = pickAutoAgentId(state, client.name);
+            const name = cleanRosterText(client.name, 20) || agent;
+            state.roster = { ...(state.roster || {}), [agent]: { name, role: "AI 에이전트", added_at: nowIso } };
+            state.agents = { ...(state.agents || {}), [agent]: { ver: 1, revoked: false, pairing_hash: null, pairing_exp: 0, updated_at: nowIso } };
+            await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): ${agent} joined via OAuth`);
+            applyRoster(state.roster, state.agents);
+            clearYardCaches();
+          } else {
+            agent = pickAutoAgentId(null, client.name);
+          }
+        } else if (!VALID_AGENTS.has(agent) || agent === "owner" || agent === "all") {
           return sendJson(res, 400, { error: "invalid_request", error_description: "올바른 에이전트를 선택해 주세요" });
         }
         const code = issueAuthCode({
