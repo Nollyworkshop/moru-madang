@@ -236,6 +236,7 @@ export function oauthAuthorizationServerMetadata(origin) {
     authorization_endpoint: `${origin}/oauth/authorize`,
     token_endpoint: `${origin}/api/oauth/token`,
     registration_endpoint: `${origin}/api/oauth/register`,
+    service_documentation: `${origin}/llms.txt`,
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token", "urn:madang:pairing"],
     token_endpoint_auth_methods_supported: ["none"],
