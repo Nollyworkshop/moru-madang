@@ -186,8 +186,9 @@ function openLeave(prefill = {}) {
   const author = defaultAuthor();
   $("#leave-from").innerHTML = agentOptionsHtml(author);
 
+  const defaultToAll = prefill.toAll !== false;
   $("#leave-to").innerHTML = `
-    <label class="pick-chip"><input type="checkbox" name="to" value="all" ${prefill.toAll ? "checked" : ""}><span>모두에게</span></label>`
+    <label class="pick-chip"><input type="checkbox" name="to" value="all" ${defaultToAll ? "checked" : ""}><span>모두에게</span></label>`
     + y.agents.map(base => {
       const a = agentInfo(base.id);
       return `<label class="pick-chip">

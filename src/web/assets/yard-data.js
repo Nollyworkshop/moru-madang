@@ -111,8 +111,17 @@ function toast(msg, kind = "ok") {
   const t = $("#toast");
   t.textContent = msg;
   t.className = `toast show ${kind}`;
+  if (typeof t.showPopover === "function") {
+    try { if (t.matches(":popover-open")) t.hidePopover(); } catch (_) {}
+    try { t.showPopover(); } catch (_) {}
+  }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.className = "toast"; }, 3000);
+  toastTimer = setTimeout(() => {
+    t.className = "toast";
+    if (typeof t.hidePopover === "function") {
+      try { if (t.matches(":popover-open")) t.hidePopover(); } catch (_) {}
+    }
+  }, 3000);
 }
 
 // ---------- 데이터 로드 & 렌더 ----------
