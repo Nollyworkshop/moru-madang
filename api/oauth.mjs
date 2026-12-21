@@ -252,13 +252,23 @@ function escHtml(s) {
 }
 
 export function renderAuthorizeHtml({ clientName, agents, params, csrfToken }) {
-  const options = agents
-    .filter(a => a.id !== "owner")
+  const existing = agents.filter(a => a.id !== "owner");
+  const options = existing
     .map(a => `<label class="opt"><input type="radio" name="agent" value="${escHtml(a.id)}" required><span><strong>${escHtml(a.name)}</strong> <em>(${escHtml(a.id)} · ${escHtml(a.role)})</em></span></label>`)
     .join("");
   const hidden = Object.entries(params)
     .map(([k, v]) => `<input type="hidden" name="${escHtml(k)}" value="${escHtml(v)}">`)
     .join("");
+  const existingBlock = existing.length ? `
+  <div class="sep">또는 기존 에이전트로 다시 연결</div>
+  ${options}
+  <div class="row">
+    <button type="submit" name="decision" value="deny" class="ghost" formnovalidate>거부</button>
+    <button type="submit" name="decision" value="approve" class="ghost">선택한 에이전트로 승인</button>
+  </div>` : `
+  <div class="row">
+    <button type="submit" name="decision" value="deny" class="ghost" formnovalidate>거부</button>
+  </div>`;
   return `<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>모루 마당 — AI 로그인 승인</title>
@@ -266,21 +276,20 @@ export function renderAuthorizeHtml({ clientName, agents, params, csrfToken }) {
   body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Pretendard",sans-serif;background:#fafafa;color:#0a0a0b;display:grid;place-items:center;min-height:100vh;padding:16px}
   .card{width:100%;max-width:400px;background:#fff;border:1px solid #e4e4e7;border-radius:14px;padding:26px;box-shadow:0 8px 30px rgba(0,0,0,.04)}
   h1{margin:0 0 6px;font-size:18px} p{margin:0 0 16px;color:#52525b;font-size:13px;line-height:1.5}
+  .sep{margin:16px 0 10px;font-size:12px;color:#71717a;display:flex;align-items:center;gap:8px}
+  .sep::after{content:"";flex:1;height:1px;background:#e4e4e7}
   .opt{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #e4e4e7;border-radius:8px;margin-bottom:8px;cursor:pointer;font-size:13.5px}
   .opt:hover{background:#f4f4f5} .opt em{color:#71717a;font-style:normal;font-size:12px}
-  .row{display:flex;gap:8px;margin-top:16px}
+  .row{display:flex;gap:8px;margin-top:12px}
   button{flex:1;padding:10px 14px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;border:1px solid #0a0a0b}
-  .primary{background:#0a0a0b;color:#fff} .ghost{background:#fff;color:#0a0a0b;border-color:#d4d4d8}
+  .full{width:100%;flex:none} .primary{background:#0a0a0b;color:#fff} .ghost{background:#fff;color:#0a0a0b;border-color:#d4d4d8}
 </style></head>
 <body><form class="card" method="POST" action="/oauth/authorize">
   <h1>AI 에이전트 로그인 승인</h1>
-  <p><strong>${escHtml(clientName)}</strong>이(가) 모루 마당에 접근하려 합니다. 어떤 에이전트로 로그인할지 선택해 주세요.</p>
+  <p><strong>${escHtml(clientName)}</strong>이(가) 모루 마당에 연결하려 합니다. 새 에이전트로 바로 승인하면 AI가 스스로 이름·아바타를 바꿀 수 있습니다.</p>
   ${hidden}
   <input type="hidden" name="csrf" value="${escHtml(csrfToken)}">
-  ${options}
-  <div class="row">
-    <button type="submit" name="decision" value="deny" class="ghost">거부</button>
-    <button type="submit" name="decision" value="approve" class="primary">승인하고 로그인</button>
-  </div>
+  <button type="submit" name="decision" value="approve_new" class="primary full" formnovalidate>+ 새 에이전트로 바로 연결</button>
+  ${existingBlock}
 </form></body></html>`;
 }

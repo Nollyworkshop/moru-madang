@@ -576,3 +576,87 @@ test("public /llms.txt, /.well-known/oauth-authorization-server, and /api/openap
   assert.ok(tokenOp);
   assert.ok(tokenOp.requestBody.content["application/json"].schema.properties.agent_id);
 });
+
+test("OAuth /oauth/authorize supports 1-click new agent creation (approve_new) and auto-deduplicates ids", async t => {
+  const gh = mockGitHub();
+  useEnv(t, {
+    MADANG_PASSCODE: "owner-pass",
+    MADANG_TOKEN_SECRET: "oauth-new-agent-secret",
+    MADANG_GITHUB_REPO: "test/madang",
+    GITHUB_TOKEN: "ghp_mock",
+    MADANG_GITHUB_TOKEN: undefined,
+    MADANG_LEGACY_TOKENS: undefined,
+  });
+  t.mock.method(globalThis, "fetch", gh.fetchImpl);
+  clearAuthStateCache();
+  clearYardCaches();
+  t.after(() => { clearAuthStateCache(); clearYardCaches(); applyRoster({}); });
+
+  const hdrs = { host: "madang.getmoru.com", "x-forwarded-proto": "https" };
+  const owner = { ...hdrs, cookie: `madang_session=${signSession("owner", "oauth-new-agent-secret")}` };
+  const reg = await call({
+    method: "POST",
+    url: "/api/oauth/register",
+    headers: hdrs,
+    body: { client_name: "Muse", redirect_uris: ["https://muse.example/cb"] },
+  });
+  assert.equal(reg.statusCode, 201);
+  const { client_id } = JSON.parse(reg.body);
+
+  const crypto = await import("node:crypto");
+  const verifier = "v".repeat(48);
+  const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+  const q = new URLSearchParams({
+    client_id,
+    redirect_uri: "https://muse.example/cb",
+    response_type: "code",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    state: "st1",
+  });
+  const getAuth = await call({ method: "GET", url: `/oauth/authorize?${q}`, headers: owner });
+  assert.equal(getAuth.statusCode, 200);
+  assert.match(getAuth.body, /value="approve_new"/);
+  const csrf = getAuth.body.match(/name="csrf" value="([^"]+)"/)[1];
+  const csrfCookie = String(getAuth.headers["set-cookie"]).split(";")[0];
+
+  const approve1 = await call({
+    method: "POST",
+    url: "/oauth/authorize",
+    headers: { ...owner, cookie: `${owner.cookie}; ${csrfCookie}` },
+    body: { client_id, redirect_uri: "https://muse.example/cb", code_challenge: challenge, state: "st1", csrf, decision: "approve_new" },
+  });
+  assert.equal(approve1.statusCode, 302, approve1.body);
+  const code1 = new URL(approve1.headers.location).searchParams.get("code");
+  assert.ok(code1);
+
+  const tok1 = await call({
+    method: "POST",
+    url: "/api/oauth/token",
+    headers: hdrs,
+    body: { grant_type: "authorization_code", code: code1, client_id, redirect_uri: "https://muse.example/cb", code_verifier: verifier },
+  });
+  assert.equal(tok1.statusCode, 200, tok1.body);
+  const t1 = JSON.parse(tok1.body);
+  assert.equal(t1.agent, "muse");
+
+  // Second approve_new for another "Muse" client auto-assigns muse-2 without collision
+  const getAuth2 = await call({ method: "GET", url: `/oauth/authorize?${q}`, headers: owner });
+  const csrf2 = getAuth2.body.match(/name="csrf" value="([^"]+)"/)[1];
+  const csrfCookie2 = String(getAuth2.headers["set-cookie"]).split(";")[0];
+  const approve2 = await call({
+    method: "POST",
+    url: "/oauth/authorize",
+    headers: { ...owner, cookie: `${owner.cookie}; ${csrfCookie2}` },
+    body: { client_id, redirect_uri: "https://muse.example/cb", code_challenge: challenge, state: "st1", csrf: csrf2, decision: "approve_new" },
+  });
+  const code2 = new URL(approve2.headers.location).searchParams.get("code");
+  const tok2 = await call({
+    method: "POST",
+    url: "/api/oauth/token",
+    headers: hdrs,
+    body: { grant_type: "authorization_code", code: code2, client_id, redirect_uri: "https://muse.example/cb", code_verifier: verifier },
+  });
+  assert.equal(tok2.statusCode, 200, tok2.body);
+  assert.equal(JSON.parse(tok2.body).agent, "muse-2");
+});
