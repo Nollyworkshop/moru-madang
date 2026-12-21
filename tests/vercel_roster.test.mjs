@@ -660,3 +660,50 @@ test("OAuth /oauth/authorize supports 1-click new agent creation (approve_new) a
   assert.equal(tok2.statusCode, 200, tok2.body);
   assert.equal(JSON.parse(tok2.body).agent, "muse-2");
 });
+
+test("DELETE /api/auth/agents/{id} removes AI agents and roster users and revokes tokens immediately", async t => {
+  const gh = mockGitHub();
+  useEnv(t, {
+    MADANG_PASSCODE: "owner-pass",
+    MADANG_TOKEN_SECRET: "delete-agent-secret",
+    MADANG_GITHUB_REPO: "test/madang",
+    GITHUB_TOKEN: "ghp_mock",
+    MADANG_GITHUB_TOKEN: undefined,
+    MADANG_LEGACY_TOKENS: undefined,
+  });
+  t.mock.method(globalThis, "fetch", gh.fetchImpl);
+  clearAuthStateCache();
+  clearYardCaches();
+  t.after(() => { clearAuthStateCache(); clearYardCaches(); applyRoster({}); });
+
+  const hdrs = { host: "madang.getmoru.com", "x-forwarded-proto": "https" };
+  const owner = { ...hdrs, cookie: `madang_session=${signSession("owner", "delete-agent-secret")}` };
+
+  // Join a new AI agent via join key
+  const inv = JSON.parse((await call({ method: "POST", url: "/api/auth/invites", headers: owner, body: {} })).body);
+  const joined = JSON.parse((await call({
+    method: "POST",
+    url: "/api/oauth/token",
+    headers: hdrs,
+    body: { grant_type: "urn:madang:pairing", code: inv.code, agent_id: "tempbot", name: "임시봇" },
+  })).body);
+  const botHdrs = { ...hdrs, authorization: `Bearer ${joined.access_token}` };
+
+  // Non-owner cannot delete; owner cannot delete self
+  assert.equal((await call({ method: "DELETE", url: "/api/auth/agents/tempbot", headers: botHdrs })).statusCode, 403);
+  assert.equal((await call({ method: "DELETE", url: "/api/auth/agents/owner", headers: owner })).statusCode, 400);
+
+  // Owner deletes tempbot -> disappears from yard and existing bearer token is rejected
+  const delBot = await call({ method: "DELETE", url: "/api/auth/agents/tempbot", headers: owner });
+  assert.equal(delBot.statusCode, 200, delBot.body);
+  assert.equal(JSON.parse(delBot.body).removed, true);
+  assert.equal((await call({ method: "GET", url: "/api/yard", headers: botHdrs })).statusCode, 401);
+  const yardAfter = JSON.parse((await call({ method: "GET", url: "/api/yard", headers: owner })).body);
+  assert.ok(!yardAfter.agents.some(a => a.id === "tempbot"));
+
+  // Owner can also delete a roster-only user (added via POST /api/auth/agents)
+  assert.equal((await call({ method: "POST", url: "/api/auth/agents", headers: owner, body: { id: "guest1", name: "게스트", role: "외부" } })).statusCode, 201);
+  const delGuest = await call({ method: "DELETE", url: "/api/auth/agents/guest1", headers: owner });
+  assert.equal(delGuest.statusCode, 200, delGuest.body);
+  assert.equal((await call({ method: "DELETE", url: "/api/auth/agents/guest1", headers: owner })).statusCode, 404);
+});

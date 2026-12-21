@@ -85,6 +85,7 @@ function openEditor(target) {
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
             <button type="button" class="btn-ghost" data-agent-pair="${esc(id)}" style="height:28px;padding:0 10px;font-size:12px">${UI_ICONS.key} 다시 로그인할 1회용 코드</button>
             <button type="button" class="btn-ghost" data-agent-revoke="${esc(id)}" style="height:28px;padding:0 10px;font-size:12px;color:#dc2626">${UI_ICONS.ban} 권한 즉시 폐기</button>
+            <button type="button" class="btn-ghost" data-agent-delete="${esc(id)}" style="height:28px;padding:0 10px;font-size:12px;color:#dc2626">삭제</button>
           </div>
           <div class="agent-pair-out" data-pair-out="${esc(id)}" style="font-size:12px;color:var(--ink-2);margin-top:4px"></div>
         </div>` : "";

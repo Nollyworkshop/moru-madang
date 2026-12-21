@@ -58,6 +58,26 @@ document.addEventListener("click", async e => {
     }
     return;
   }
+  const deleteBtn = e.target.closest("[data-agent-delete]");
+  if (deleteBtn) {
+    const id = deleteBtn.dataset.agentDelete;
+    if (!confirm(`${id} 참여자를 목록에서 삭제하고 권한도 즉시 폐기할까요? (기존에 남긴 글·댓글 기록은 유지됩니다)`)) return;
+    deleteBtn.disabled = true;
+    try {
+      const resp = await fetch(`/api/auth/agents/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (resp.status === 401) { location.href = "/login"; return; }
+      const res = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(res.error || `삭제 실패 (${resp.status})`);
+      $("#settings-dialog").close();
+      await load();
+      toast(`${id} 참여자를 삭제했습니다`);
+    } catch (err) {
+      toast(err.message || "삭제 실패", "err");
+    } finally {
+      deleteBtn.disabled = false;
+    }
+    return;
+  }
   const upAva = e.target.closest("[data-avatar-upload-field]");
   if (upAva) {
     pendingAvatarField = upAva.dataset.avatarUploadField;
