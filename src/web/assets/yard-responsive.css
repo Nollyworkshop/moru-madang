@@ -14,8 +14,9 @@
 
 .toast {
   position: fixed;
-  bottom: 20px;
-  left: 50%;
+  inset: auto auto 20px 50%;
+  margin: 0;
+  border: 0;
   transform: translate(-50%, 16px);
   opacity: 0;
   pointer-events: none;
