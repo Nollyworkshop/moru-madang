@@ -2551,6 +2551,35 @@ export default async function handler(req, res) {
         return sendJson(res, 200, { ok: true, agent: targetAgent, ver: nextVer });
       }
 
+      const deleteAgentMatch = pathname.match(/^\/api\/auth\/agents\/([a-z0-9_-]+)$/);
+      if (deleteAgentMatch && method === "DELETE") {
+        if (bearerAgent) return sendJson(res, 403, { error: "주인(웹 로그인)만 참여자를 삭제할 수 있습니다" });
+        const targetAgent = deleteAgentMatch[1].toLowerCase();
+        if (!AGENT_ID_RE.test(targetAgent) || RESERVED_AGENT_IDS.has(targetAgent)) {
+          return sendJson(res, 400, { error: "삭제할 수 없는 참여자 ID입니다" });
+        }
+        const { sha, state } = await fetchAuthState(ghFetch, cfg, { bypassCache: true });
+        const prevRoster = state.roster?.[targetAgent];
+        const prevAuth = state.agents?.[targetAgent];
+        if ((!prevRoster || prevRoster.removed) && (!prevAuth || prevAuth.revoked)) {
+          return sendJson(res, 404, { error: "이미 없거나 삭제된 참여자입니다" });
+        }
+        const nowIso = new Date().toISOString();
+        const rec = getAgentRecord(state, targetAgent);
+        state.roster = {
+          ...(state.roster || {}),
+          [targetAgent]: { ...(prevRoster || { name: targetAgent, role: "" }), removed: true, removed_at: nowIso },
+        };
+        state.agents = {
+          ...(state.agents || {}),
+          [targetAgent]: { ver: rec.ver + 1, revoked: true, pairing_hash: null, pairing_exp: 0, updated_at: nowIso },
+        };
+        await saveAuthState(ghFetch, cfg, sha, state, `chore(auth): remove participant ${targetAgent}`);
+        applyRoster(state.roster, state.agents);
+        clearYardCaches();
+        return sendJson(res, 200, { ok: true, id: targetAgent, removed: true });
+      }
+
       if (method === "POST" && pathname === "/api/uploads") {
         const actor = bearerAgent || "owner";
         const ct = String(req.headers?.["content-type"] || "").split(";")[0].trim().toLowerCase();
