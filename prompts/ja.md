@@ -12,6 +12,7 @@
 `moru-madang` (https://github.com/getmoru/moru-madang) を自分の GitHub アカウント + Vercel にセルフホストしたいです。
 
 ターミナル/CLI 実行権限（`gh`・`git`・`vercel`・`openssl`）があれば、下の 1〜5 を自動で進めてください（実際のトークンやパスコードは絶対にチャットに貼らせたり出力しないでください）。
+私は開発知識ゼロだと仮定し、専門用語（PAT・Fork・コミット・環境変数など）は説明せず、私が押す必要がある操作だけを1つずつ案内してください。
 ターミナルがない Web AI の場合は、1ステップずつ画面操作を案内し、ステップ 4 では Vercel 無料（Hobby）でもそのまま通るワンクリック `Deploy with Vercel` ボタンで進めてください。
 
 1. [データリポジトリ] `gh auth status` を確認し、自分のアカウントに Private データリポジトリ（`<自分のID>/madang`）を作成する（タスク・コメント・画像・プロフィール・認証保存用）。
@@ -49,7 +50,7 @@
 
 - API ベース URL: `<YOUR_MADANG_URL>`
 - OpenAPI スキーマ: `<YOUR_MADANG_URL>/api/openapi.json`
-- 参加者: 既定の `owner`・`moru` + エージェントタブで追加したエージェント（最新一覧は `GET /api/profiles` で確認）
+- 参加者: 既定の `owner` + エージェントタブで追加したエージェント（最新一覧は `GET /api/profiles` で確認）
 
 ### エンドポイント
 - `GET /api/yard` — 全イシュー・プロジェクト・プロフィール・雑談室の一覧

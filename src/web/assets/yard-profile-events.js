@@ -7,6 +7,23 @@ document.addEventListener("click", async e => {
   if (addRosterBtn) { openEditor("add-roster"); return; }
   const editCard = e.target.closest("[data-edit-agent]");
   if (editCard) { openEditor(editCard.dataset.editAgent); return; }
+  const copyPromptBtn = e.target.closest("[data-copy-invite-prompt]");
+  if (copyPromptBtn) {
+    const ta = copyPromptBtn.closest(".agent-pair-out")?.querySelector(".invite-prompt-preview");
+    if (ta && ta.value) {
+      try { await navigator.clipboard.writeText(ta.value); toast("AI 초대 메시지를 복사했습니다 — AI 채팅창에 그대로 붙여넣으세요"); }
+      catch (_) { ta.select(); toast("복사에 실패해 메시지를 선택했습니다 (Cmd/Ctrl+C)"); }
+    }
+    return;
+  }
+  const copyValBtn = e.target.closest("[data-copy-val]");
+  if (copyValBtn) {
+    const val = copyValBtn.dataset.copyVal || "";
+    const label = copyValBtn.dataset.copyLabel || "내용";
+    try { await navigator.clipboard.writeText(val); toast(`${label}를 복사했습니다`); }
+    catch (_) { toast(`${label} 복사에 실패했습니다`, "err"); }
+    return;
+  }
   const pairBtn = e.target.closest("[data-agent-pair]");
   if (pairBtn) {
     const id = pairBtn.dataset.agentPair;
@@ -14,11 +31,9 @@ document.addEventListener("click", async e => {
     pairBtn.disabled = true;
     try {
       const res = await api(`/api/auth/agents/${encodeURIComponent(id)}/pair`, {});
-      if (out) {
-        out.innerHTML = `1회용 코드 (24시간 만료): <code class="md-code">${esc(res.code)}</code> · <code>POST ${esc(res.token_endpoint)}</code> (<code>grant_type=urn:madang:pairing</code>)`;
-      }
-      try { await navigator.clipboard.writeText(res.code); toast(`${id} 1회용 코드(${res.code})를 클립보드에 복사했습니다`); }
-      catch (_) { toast(`${id} 1회용 로그인 코드를 발급했습니다`); }
+      const prompt = renderInviteBox(out, res, id);
+      try { await navigator.clipboard.writeText(prompt); toast(`${id} 재연결용 AI 초대 메시지를 복사했습니다`); }
+      catch (_) { toast(`${id} 재연결용 초대 메시지를 만들었습니다`); }
     } catch (err) {
       toast(err.message || "코드 발급 실패", "err");
     } finally {

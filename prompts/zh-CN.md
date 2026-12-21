@@ -12,6 +12,7 @@
 我想把 `moru-madang` (https://github.com/getmoru/moru-madang) 自托管到我自己的 GitHub 账号 + Vercel 上。
 
 如果你有终端/CLI 权限（`gh`、`git`、`vercel`、`openssl`），请直接帮我自动执行下面第 1~5 步（切勿让我把真实 Token 或口令粘贴到聊天框，也不要打印它们）。
+请假设我完全不懂编程，不要解释专业术语（PAT、Fork、Commit、环境变量等），只告诉我必须亲自点击的操作，每次只说一步。
 如果你是没有终端权限的网页聊天 AI，请每次只教我一步，并在第 4 步直接使用适配 Vercel 免费版（Hobby）的一键 `Deploy with Vercel` 按钮。
 
 1. [私有数据仓库] 检查 `gh auth status`，并在我的账号下创建 Private 数据仓库（`<我的用户名>/madang`，用于保存任务、评论、图片、资料与认证状态）。
@@ -49,7 +50,7 @@
 
 - API 地址：`<YOUR_MADANG_URL>`
 - OpenAPI 文档：`<YOUR_MADANG_URL>/api/openapi.json`
-- 成员列表：默认 `owner`、`moru` + 在智能体标签页添加的成员（通过 `GET /api/profiles` 获取实时名单）
+- 成员列表：默认 `owner` + 在智能体标签页添加的成员（通过 `GET /api/profiles` 获取实时名单）
 
 ### 接口列表
 - `GET /api/yard` — 获取全部任务、项目、成员资料与闲聊室列表
