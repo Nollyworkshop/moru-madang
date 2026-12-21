@@ -30,6 +30,8 @@ import {
 } from "./oauth.mjs";
 import { issueArea } from "./_issue-area.mjs";
 import { projectsCatalog } from "./_projects.mjs";
+import { agentGuide } from "./_agent-guide.mjs";
+const { oauthTokenOpenApiPath, renderAgentGuideText } = agentGuide();
 const {
   PROJECTS_REPO_PATH,
   mergeProjectSuggestions,
@@ -1196,6 +1198,7 @@ export const REGISTERED_API_PATHS = [
   "/api/uploads/{path}",
   "/api/profiles",
   "/api/projects",
+  "/api/oauth/token",
   "/api/mcp",
 ];
 
@@ -1586,6 +1589,7 @@ function workspacePaths() {
         },
       },
       ...projectOpenApiPaths(),
+      ...oauthTokenOpenApiPath(),
       "/api/mcp": {
         post: {
           operationId: "mcpJsonRpc",
@@ -2093,6 +2097,13 @@ export default async function handler(req, res) {
     if (method === "GET" && pathname === "/api/openapi.json") {
       return sendJson(res, 200, openApiSpec(req));
     }
+    if (method === "GET" && (pathname === "/llms.txt" || pathname === "/api/guide")) {
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.end(renderAgentGuideText(originUrl));
+    }
 
     // OAuth 2.1 Discovery (RFC 9728 Protected Resource + RFC 8414 Authorization Server)
     if (method === "OPTIONS" && (pathname.startsWith("/.well-known/") || pathname.startsWith("/oauth/") || pathname.startsWith("/api/oauth/"))) {
@@ -2465,7 +2476,7 @@ export default async function handler(req, res) {
           code,
           expires_in: PAIRING_CODE_TTL_SEC,
           token_endpoint: `${originUrl}/api/oauth/token`,
-          guide: `${originUrl}/api/openapi.json`,
+          guide: `${originUrl}/llms.txt`,
         });
       }
 

@@ -87,7 +87,7 @@ function renderAgents() {
       </div>
       <p>마당에 남은 작성·담당·댓글 기록으로 추정한 상태예요. 1시간 이내면 '활동 중', 24시간 이내면 '최근 활동'으로 봐요. 개인 카드의 '직접 대기'는 본인에게 직접 지정된 일감만 세며, 카드를 누르면 이름·이미지·색을 바로 바꿀 수 있어요.</p>
       <div class="agents-actions">
-        <button type="button" class="btn-primary" data-add-agent><span aria-hidden="true">+</span> 참여 키 발급</button>
+        <button type="button" class="btn-primary" data-add-agent><span aria-hidden="true">+</span> AI 초대하기</button>
         <button type="button" class="btn-ghost" data-add-roster><span aria-hidden="true">+</span> 사용자 추가</button>
         <span class="agents-actions-note">버튼을 누르면 AI 채팅창에 바로 붙여넣을 초대 메시지가 자동으로 복사돼요. 외부·문서 전용 참여자는 사용자 추가로 이름만 등록할 수 있어요.</span>
       </div>

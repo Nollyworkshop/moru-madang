@@ -542,6 +542,8 @@ test("join-key UI builds a ready-to-paste AI invite prompt for new and returning
   assert.match(fresh, /"grant_type": "urn:madang:pairing"/);
   assert.match(fresh, /"code": "ABCD-2345"/);
   assert.match(fresh, /"agent_id":/);
+  assert.match(fresh, /묻지 말고/);
+  assert.match(fresh, /https:\/\/moru-madang-beta\.vercel\.app\/llms\.txt/);
   assert.match(fresh, /https:\/\/moru-madang-beta\.vercel\.app\/api\/openapi\.json/);
   assert.match(fresh, /https:\/\/moru-madang-beta\.vercel\.app\/api\/mcp/);
 
@@ -552,4 +554,25 @@ test("join-key UI builds a ready-to-paste AI invite prompt for new and returning
   assert.match(reconnect, /`muse`/);
   assert.match(reconnect, /"code": "WXYZ-6789"/);
   assert.doesNotMatch(reconnect, /"agent_id":/);
+});
+
+test("public /llms.txt, /.well-known/oauth-authorization-server, and /api/openapi.json expose join-key guide without login", async t => {
+  useEnv(t, { MADANG_TOKEN_SECRET: "guide-test-secret" });
+  const hdrs = { host: "moru-madang-beta.vercel.app", "x-forwarded-proto": "https" };
+  const llms = await call({ method: "GET", url: "/llms.txt", headers: hdrs });
+  assert.equal(llms.statusCode, 200);
+  assert.match(llms.headers["content-type"], /^text\/plain/);
+  assert.match(llms.body, /urn:madang:pairing/);
+  assert.match(llms.body, /"agent_id"/);
+  assert.match(llms.body, /409/);
+
+  const meta = await call({ method: "GET", url: "/.well-known/oauth-authorization-server", headers: hdrs });
+  assert.equal(meta.statusCode, 200);
+  assert.equal(JSON.parse(meta.body).service_documentation, "https://moru-madang-beta.vercel.app/llms.txt");
+
+  const spec = await call({ method: "GET", url: "/api/openapi.json", headers: hdrs });
+  assert.equal(spec.statusCode, 200);
+  const tokenOp = JSON.parse(spec.body).paths["/api/oauth/token"]?.post;
+  assert.ok(tokenOp);
+  assert.ok(tokenOp.requestBody.content["application/json"].schema.properties.agent_id);
 });

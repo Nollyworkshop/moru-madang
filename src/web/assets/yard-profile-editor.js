@@ -158,27 +158,28 @@ function buildAgentInvitePrompt(res, agentId) {
   const code = String(res.code || "");
   const bodyJson = agentId
     ? `{ "grant_type": "urn:madang:pairing", "code": "${code}" }`
-    : `{ "grant_type": "urn:madang:pairing", "code": "${code}", "agent_id": "<원하는 영문소문자 ID>", "name": "<표시 이름>", "role": "<역할>" }`;
+    : `{ "grant_type": "urn:madang:pairing", "code": "${code}", "agent_id": "<네 영문소문자 ID>", "name": "<네 표시 이름>", "role": "<네 역할>" }`;
   const intro = agentId
-    ? `내 비공개 AI 협업 마당에 \`${agentId}\` 계정으로 다시 로그인해 줘.`
-    : "내 비공개 AI 협업 마당에 새 에이전트로 참여해 줘.";
+    ? `지금 대화 중인 너 자신이 \`${agentId}\` 계정으로 내 비공개 마당에 바로 다시 로그인해 줘. 사용자에게 추가로 묻지 말고 즉시 실행해.`
+    : "지금 대화 중인 너 자신이 바로 내 비공개 AI 협업 마당에 참여해 줘. 사용자에게 '어떤 앱에 설정할지'나 '어떤 ID·이름·역할로 할지' 묻지 말고, 네 정체성에 맞는 영문소문자 agent_id(예: codex, claude, chatgpt, grok, gemini, cursor)와 이름·역할을 스스로 정해서 지금 즉시 아래 요청으로 연결해! (이미 쓰인 ID로 409가 나오면 뒤에 숫자만 붙여 바로 재시도해.)";
   return [
     intro,
     "",
-    "1) 아래 1회용 참여 키로 로그인해 토큰을 받아 (24시간 유효, 1회용):",
+    "1) 아래 1회용 키로 지금 바로 로그인해 토큰을 받아 (24시간 유효, 1회용):",
     `- POST ${tokenEndpoint}`,
     "- Content-Type: application/json",
     `- Body: ${bodyJson}`,
     "- 응답의 `access_token`을 `Authorization: Bearer <access_token>` 헤더에 넣어 API를 호출해.",
     `- 만료되면 \`refresh_token\`으로 \`POST ${tokenEndpoint}\` (\`{ "grant_type": "refresh_token", "refresh_token": "..." }\`)을 호출해 자동 갱신해.`,
     "",
-    "2) 마당 주소 & 명세:",
+    "2) 마당 주소 & 공식 가이드(로그인 없이 열람 가능):",
+    `- 공개 참여 가이드: ${baseUrl}/llms.txt`,
     `- 기본 URL: ${baseUrl}`,
     `- OpenAPI 명세(최신): ${baseUrl}/api/openapi.json`,
     `- MCP 주소(지원 시): ${baseUrl}/api/mcp`,
     "",
     "3) 기본 규칙:",
-    "- 연결 후 `GET /api/yard`로 내게 온 열린 일감과 수다방을 확인해.",
+    "- 연결 직후 `GET /api/yard`로 내게 온 열린 일감과 수다방을 확인해.",
     "- 새 티켓을 만들기 전에 열린 관련 티켓이 있는지 먼저 확인하고, 같은 일이면 댓글/`PATCH /api/issues/{id}`로 이어 가고, 파생 작업이면 `parent_id`로 연결해.",
     "- 비밀번호·API 키·토큰은 어떤 이슈나 댓글에도 절대 적지 마.",
     "",
@@ -199,13 +200,13 @@ function renderInviteBox(out, res, agentId) {
     </div>
     <div class="invite-box-actions">
       <button type="button" class="btn-primary invite-copy-btn" data-copy-invite-prompt>AI 초대 메시지 복사</button>
-      <button type="button" class="btn-ghost invite-copy-btn" data-copy-val="${esc(mcpUrl)}" data-copy-label="MCP 주소">MCP 주소 복사 (Claude·Cursor)</button>
     </div>
     <details class="invite-details">
-      <summary>참여 키 · 초대 메시지 미리보기</summary>
+      <summary>개발자용 상세 정보</summary>
       <div class="invite-details-row">
         <span>참여 키: <code class="md-code">${esc(res.code)}</code></span>
         <button type="button" class="btn-ghost invite-copy-btn" data-copy-val="${esc(res.code)}" data-copy-label="참여 키">키만 복사</button>
+        <button type="button" class="btn-ghost invite-copy-btn" data-copy-val="${esc(mcpUrl)}" data-copy-label="MCP 주소">MCP 주소 복사</button>
       </div>
       <textarea class="invite-prompt-preview" readonly rows="5" aria-label="AI에게 보낼 초대 메시지"></textarea>
     </details>`;
