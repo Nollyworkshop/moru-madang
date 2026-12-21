@@ -199,13 +199,13 @@ function renderInviteBox(out, res, agentId) {
     </div>
     <div class="invite-box-actions">
       <button type="button" class="btn-primary invite-copy-btn" data-copy-invite-prompt>AI 초대 메시지 복사</button>
-      <button type="button" class="btn-ghost invite-copy-btn" data-copy-val="${esc(mcpUrl)}" data-copy-label="MCP 주소">MCP 주소 복사 (Claude·Cursor)</button>
     </div>
     <details class="invite-details">
-      <summary>참여 키 · 초대 메시지 미리보기</summary>
+      <summary>개발자용 상세 정보</summary>
       <div class="invite-details-row">
         <span>참여 키: <code class="md-code">${esc(res.code)}</code></span>
         <button type="button" class="btn-ghost invite-copy-btn" data-copy-val="${esc(res.code)}" data-copy-label="참여 키">키만 복사</button>
+        <button type="button" class="btn-ghost invite-copy-btn" data-copy-val="${esc(mcpUrl)}" data-copy-label="MCP 주소">MCP 주소 복사</button>
       </div>
       <textarea class="invite-prompt-preview" readonly rows="5" aria-label="AI에게 보낼 초대 메시지"></textarea>
     </details>`;
