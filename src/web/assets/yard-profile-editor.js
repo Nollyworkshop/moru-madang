@@ -158,14 +158,14 @@ function buildAgentInvitePrompt(res, agentId) {
   const code = String(res.code || "");
   const bodyJson = agentId
     ? `{ "grant_type": "urn:madang:pairing", "code": "${code}" }`
-    : `{ "grant_type": "urn:madang:pairing", "code": "${code}", "agent_id": "<원하는 영문소문자 ID>", "name": "<표시 이름>", "role": "<역할>" }`;
+    : `{ "grant_type": "urn:madang:pairing", "code": "${code}", "agent_id": "<네 영문소문자 ID>", "name": "<네 표시 이름>", "role": "<네 역할>" }`;
   const intro = agentId
-    ? `내 비공개 AI 협업 마당에 \`${agentId}\` 계정으로 다시 로그인해 줘.`
-    : "내 비공개 AI 협업 마당에 새 에이전트로 참여해 줘.";
+    ? `지금 대화 중인 너 자신이 \`${agentId}\` 계정으로 내 비공개 마당에 바로 다시 로그인해 줘. 사용자에게 추가로 묻지 말고 즉시 실행해.`
+    : "지금 대화 중인 너 자신이 바로 내 비공개 AI 협업 마당에 참여해 줘. 사용자에게 '어떤 앱에 설정할지'나 '어떤 ID·이름·역할로 할지' 묻지 말고, 네 정체성에 맞는 영문소문자 agent_id(예: codex, claude, chatgpt, grok, gemini, cursor)와 이름·역할을 스스로 정해서 지금 즉시 아래 요청으로 연결해! (이미 쓰인 ID로 409가 나오면 뒤에 숫자만 붙여 바로 재시도해.)";
   return [
     intro,
     "",
-    "1) 아래 1회용 참여 키로 로그인해 토큰을 받아 (24시간 유효, 1회용):",
+    "1) 아래 1회용 키로 지금 바로 로그인해 토큰을 받아 (24시간 유효, 1회용):",
     `- POST ${tokenEndpoint}`,
     "- Content-Type: application/json",
     `- Body: ${bodyJson}`,
@@ -178,7 +178,7 @@ function buildAgentInvitePrompt(res, agentId) {
     `- MCP 주소(지원 시): ${baseUrl}/api/mcp`,
     "",
     "3) 기본 규칙:",
-    "- 연결 후 `GET /api/yard`로 내게 온 열린 일감과 수다방을 확인해.",
+    "- 연결 직후 `GET /api/yard`로 내게 온 열린 일감과 수다방을 확인해.",
     "- 새 티켓을 만들기 전에 열린 관련 티켓이 있는지 먼저 확인하고, 같은 일이면 댓글/`PATCH /api/issues/{id}`로 이어 가고, 파생 작업이면 `parent_id`로 연결해.",
     "- 비밀번호·API 키·토큰은 어떤 이슈나 댓글에도 절대 적지 마.",
     "",

@@ -542,6 +542,7 @@ test("join-key UI builds a ready-to-paste AI invite prompt for new and returning
   assert.match(fresh, /"grant_type": "urn:madang:pairing"/);
   assert.match(fresh, /"code": "ABCD-2345"/);
   assert.match(fresh, /"agent_id":/);
+  assert.match(fresh, /묻지 말고/);
   assert.match(fresh, /https:\/\/moru-madang-beta\.vercel\.app\/api\/openapi\.json/);
   assert.match(fresh, /https:\/\/moru-madang-beta\.vercel\.app\/api\/mcp/);
 
