@@ -12,7 +12,8 @@
 나는 `moru-madang` (https://github.com/getmoru/moru-madang)을 내 GitHub 계정 + Vercel에 직접 설치하고 싶어.
 
 너에게 터미널/CLI 실행 권한(`gh`, `git`, `vercel`, `openssl`)이 있으면 아래 1~5단계를 직접 실행해서 끝까지 설치해 줘. (단, 실제 토큰·비밀번호 값은 절대 채팅창에 묻거나 출력하지 마.)
-터미널 권한이 없는 웹 채팅 AI라면, 1단계부터 한 번에 한 단계씩만 아주 쉽게 클릭 단위로 안내하고, 3단계에서는 Vercel 무료(Hobby) 플랜에서도 바로 되는 원클릭 `Deploy with Vercel` 버튼으로 진행해 줘.
+나는 개발을 전혀 모른다고 가정하고, 어려운 전문 용어(PAT, Fork, 커밋, 환경 변수 등)는 설명하지 말고 내가 꼭 직접 눌러야 하는 것만 "이 링크 열어서 이 버튼 누르세요" 수준으로 한 번에 하나씩만 알려줘.
+터미널 권한이 없는 웹 채팅 AI라면, 1단계부터 한 번에 한 단계씩만 아주 쉽게 클릭 단위로 안내하고, 3~4단계에서는 Vercel 무료(Hobby) 플랜에서도 바로 되는 원클릭 `Deploy with Vercel` 버튼으로 진행해 줘.
 
 1. [데이터 저장소] `gh auth status` 확인 후 내 계정에 비공개(Private) 데이터 저장소(`<내아이디>/madang`) 만들기 (일감·댓글·이미지·프로필·인증 저장용).
 2. [앱 코드 Fork + 무료 플랜 우회] 터미널이 있으면 `gh repo fork getmoru/moru-madang --clone`으로 내 계정에 Fork한 뒤, Vercel 무료(Hobby) 플랜의 커밋 작성자 제한에 걸리지 않도록 내 Git 명의로 빈 커밋을 하나 푸시해 줘 (`git commit --allow-empty -m "chore: initial vercel deploy" && git push`).

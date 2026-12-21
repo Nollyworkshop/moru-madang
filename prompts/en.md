@@ -12,7 +12,8 @@ Paste this into a terminal AI (**Claude Code, Cursor, Codex, Antigravity**) to a
 I want to self-host `moru-madang` (https://github.com/getmoru/moru-madang) on my own GitHub account + Vercel.
 
 If you have terminal/CLI access (`gh`, `git`, `vercel`, `openssl`), run Steps 1–5 automatically for me (never ask me to paste real tokens/passcodes into chat or print them).
-If you are a web-only AI without terminal access, guide me one simple step at a time and use the 1-click `Deploy with Vercel` button in Step 4 so it works on Vercel Free (Hobby) without author-limit issues.
+Assume I know zero coding — do NOT explain technical jargon (PAT, Fork, commit, env vars). Only tell me the exact clicks I must do myself, one at a time.
+If you are a web-only AI without terminal access, guide me one tiny click at a time and use the 1-click `Deploy with Vercel` button in Step 4 so it works on Vercel Free (Hobby) without author-limit issues.
 
 1. [Data Repo] Check `gh auth status` and create a new Private data repo (`<my-username>/madang`) for issues, comments, uploads, profiles, and OAuth state.
 2. [Fork + Vercel Hobby Author Fix] If you have terminal access, run `gh repo fork getmoru/moru-madang --clone` into my personal account, then push an empty commit authored by me (`git commit --allow-empty -m "chore: initial vercel deploy" && git push`) so Vercel Free (Hobby) won't block deployment due to upstream commit-author restrictions.
