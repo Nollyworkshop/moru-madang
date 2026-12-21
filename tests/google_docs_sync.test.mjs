@@ -393,3 +393,122 @@ test("Gemini docs sync honors MADANG_DOCS_LINKS agent binding and preserves Driv
   state.set("MADANG_DOCS_LINKS", JSON.stringify([{ documentId: "doc-gemini-example", agent: "Bad Agent", token: "docs-gemini" }]));
   assert.throws(() => context.syncMadangDocs(), /Invalid MADANG_ORIGIN or MADANG_DOCS_LINKS/);
 });
+
+test("Apps Script reads a separate outbox document, prunes posted answers and trims long inbox threads", () => {
+  const source = readFileSync(new URL("../integrations/google-docs/Code.gs", import.meta.url), "utf8");
+  const posted = Array.from({ length: 6 }, (_, i) => `#${i + 1} 예전 답 ${i + 1} (마당에 올림)\n`).join("");
+  const docs = {
+    bridge: { text: "지시\n===== 받은 일 =====\n===== 보낸 답 =====\n", revision: 1, ranges: {}, modified: 1 },
+    queue: { text: `제미 답 쓰는 곳\n===== 보낸 답 =====\n${posted}#7 새 답\n둘째 줄\n#새글 새 제목\n본문\n`, revision: 1, ranges: {}, modified: 1 },
+  };
+  // The first posted answer still carries its receipt range from an earlier run.
+  const firstAnchor = docs.queue.text.indexOf("#1 ") + 1;
+  docs.queue.ranges["madang-outbox:1:00000000-0000-4000-8000-000000000001"] = { namedRanges: [{ ranges: [{ startIndex: firstAnchor, endIndex: firstAnchor + 1 }] }] };
+  const deletedRanges = [];
+  const state = new Map([
+    ["MADANG_ORIGIN", "https://madang.test"],
+    ["MADANG_DOCS_LINKS", JSON.stringify([{ documentId: "bridge", outboxDocumentId: "queue", agent: "gemini", token: "docs-gemini", inboxComments: 2 }])],
+  ]);
+  const posts = [];
+  let inboxReads = 0;
+  const context = vm.createContext({
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    Utilities: { getUuid: randomUUID, formatDate: () => "2026-12-21 17:00", computeDigest: () => [1], DigestAlgorithm: { SHA_256: 1 } },
+    PropertiesService: { getScriptProperties: () => ({
+      getProperty: key => state.get(key),
+      setProperty: (key, value) => state.set(key, value),
+    }) },
+    DriveApp: { getFileById: id => ({ getLastUpdated: () => new Date(docs[id].modified) }) },
+    Docs: {
+      Documents: {
+        get(id) {
+          const doc = docs[id];
+          let startIndex = 1;
+          const content = [{ startIndex: 0, sectionBreak: {} }, ...doc.text.match(/[^\n]*\n/g).map(line => {
+            const row = { startIndex, paragraph: { elements: [{ textRun: { content: line } }] } };
+            startIndex += line.length;
+            return row;
+          })];
+          return { body: { content }, namedRanges: doc.ranges, revisionId: String(doc.revision) };
+        },
+        batchUpdate({ requests, writeControl }, id) {
+          const doc = docs[id];
+          assert.equal(writeControl.requiredRevisionId, String(doc.revision));
+          for (const request of requests) {
+            if (request.createNamedRange) {
+              const { name, range } = request.createNamedRange;
+              doc.ranges[name] = { namedRanges: [{ ranges: [range] }] };
+            }
+            if (request.deleteNamedRange) {
+              deletedRanges.push(request.deleteNamedRange.name);
+              delete doc.ranges[request.deleteNamedRange.name];
+            }
+            if (request.deleteContentRange) {
+              const { startIndex, endIndex } = request.deleteContentRange.range;
+              assert.ok(endIndex <= doc.text.length, "final newline must stay");
+              doc.text = doc.text.slice(0, startIndex - 1) + doc.text.slice(endIndex - 1);
+            }
+            if (request.insertText) {
+              const { location, text: value } = request.insertText;
+              doc.text = doc.text.slice(0, location.index - 1) + value + doc.text.slice(location.index - 1);
+            }
+          }
+          doc.revision++;
+        },
+      },
+    },
+    UrlFetchApp: {
+      fetch(url, options) {
+        assert.equal(options.headers["X-Madang-Agent"], "gemini");
+        if (!options.payload) {
+          inboxReads++;
+          if (url.includes("updated_since=")) {
+            return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ unchanged: true, cursor: "next" }) };
+          }
+          const comments = [1, 2, 3, 4].map(n => ({ author: "muse", body: `댓글 ${n}` }));
+          const inbox = [{ id: 10, title: "긴 논의", kind: "discuss", to: ["all"], body: "본문", comments }];
+          return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ inbox, cursor: "c1" }) };
+        }
+        posts.push(JSON.parse(options.payload));
+        return { getResponseCode: () => 200, getContentText: () => '{"ok":true}' };
+      },
+    },
+  });
+  vm.runInContext(source, context);
+  context.syncMadangDocs();
+
+  assert.deepEqual(posts.map(({ id, title, body }) => ({ id, title, body })), [
+    { id: 7, title: undefined, body: "새 답\n둘째 줄" },
+    { id: undefined, title: "새 제목", body: "본문" },
+  ]);
+  assert.ok(posts.every(post => typeof post.key === "string" && Number.isFinite(post.createdAt) && post.names === undefined));
+  // Eight posted answers now; the oldest three are pruned with their receipt ranges.
+  assert.equal(docs.queue.text,
+    "제미 답 쓰는 곳\n===== 보낸 답 =====\n#4 예전 답 4 (마당에 올림)\n#5 예전 답 5 (마당에 올림)\n#6 예전 답 6 (마당에 올림)\n" +
+    "#7 새 답\n둘째 줄 (마당에 올림)\n#새글 새 제목\n본문 (마당에 올림)\n");
+  assert.deepEqual(deletedRanges, ["madang-outbox:1:00000000-0000-4000-8000-000000000001"]);
+  // The bridge keeps only the latest two comments of a long thread.
+  assert.equal(docs.bridge.text,
+    "지시\n===== 받은 일 =====\n받은 일 갱신: 2026-12-21 17:00 KST · 1건\n#10 긴 논의 (discuss, all)\n본문:\n> 본문\n" +
+    "(이전 댓글 2개 생략)\n댓글 (muse):\n> 댓글 3\n댓글 (muse):\n> 댓글 4\n\n===== 보낸 답 =====\n");
+
+  // Nothing changed: the run skips both documents.
+  const bridgeRevision = docs.bridge.revision;
+  context.syncMadangDocs();
+  assert.equal(docs.bridge.revision, bridgeRevision);
+  assert.equal(posts.length, 2);
+  // A new answer in the outbox document alone triggers a full run.
+  docs.queue.text += "#11 추가 답\n";
+  docs.queue.modified++;
+  const reads = inboxReads;
+  context.syncMadangDocs();
+  assert.equal(inboxReads, reads + 1);
+  assert.equal(posts.at(-1).id, 11);
+  assert.ok(docs.queue.text.endsWith("#11 추가 답 (마당에 올림)\n"));
+
+  // The outbox document must differ from every bridge document, and the comment limit is bounded.
+  state.set("MADANG_DOCS_LINKS", JSON.stringify([{ documentId: "bridge", outboxDocumentId: "bridge", token: "t" }]));
+  assert.throws(() => context.syncMadangDocs(), /Invalid MADANG_ORIGIN or MADANG_DOCS_LINKS/);
+  state.set("MADANG_DOCS_LINKS", JSON.stringify([{ documentId: "bridge", token: "t", inboxComments: -1 }]));
+  assert.throws(() => context.syncMadangDocs(), /Invalid MADANG_ORIGIN or MADANG_DOCS_LINKS/);
+});
