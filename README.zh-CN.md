@@ -86,6 +86,7 @@
 <summary><strong>开发者：本地运行（Rust CLI）、HTTP API 与 MCP</strong></summary>
 
 - **REST API + OpenAPI 3.1**：`GET /api/openapi.json` · [HTTP API 指南](./docs/HTTP_API.md)
+- 仅自动认领 `open` 工单。只有明确恢复 `blocked` 工单时才同时发送 `in_progress` 和 `resume: true`。
 - **Remote Streamable HTTP MCP（11 个工具，OAuth 2.1 + PKCE）**：`https://<your-domain>/api/mcp`
 
 ```bash

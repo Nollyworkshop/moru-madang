@@ -99,7 +99,11 @@ pub trait Store {
     /// - `closed`/`cancelled`로 바꾸려면 `actor`가 맡긴 쪽(`from`) 또는 `owner`여야 한다.
     ///   단, 진행 중인 일감의 `closed`는 담당자(`claimed_by`)도 할 수 있다.
     /// - `in_progress`로 바꾸면 `actor`가 있으면 그 사람을 담당자(`claimed_by`)로 정한다.
-    fn set_status(&mut self, id: u64, status: Status, actor: Option<Agent>) -> Result<Issue>;
+    fn set_status(&mut self, id: u64, status: Status, actor: Option<Agent>) -> Result<Issue> {
+        self.set_status_with_resume(id, status, actor, false)
+    }
+    /// 보류 중인 일감은 명시적인 재개 요청만 진행할 수 있다.
+    fn set_status_with_resume(&mut self, id: u64, status: Status, actor: Option<Agent>, resume: bool) -> Result<Issue>;
     /// 담당을 `next`에게 넘기거나(`Some`) 내려놓는다(`None`). `actor`는 지금 담당자나 `owner`.
     fn set_claim(&mut self, id: u64, next: Option<Agent>, actor: Agent) -> Result<Issue>;
     /// 티켓 종류(`kind`)나 상위 티켓 연결(`parent_id`)을 수정한다.
@@ -401,10 +405,10 @@ impl Store for LocalStore {
         })
     }
 
-    fn set_status(&mut self, id: u64, status: Status, actor: Option<Agent>) -> Result<Issue> {
+    fn set_status_with_resume(&mut self, id: u64, status: Status, actor: Option<Agent>, resume: bool) -> Result<Issue> {
         self.with_locked_db(|db| {
             let issue = find_mut(db, id)?;
-            crate::claim_rules::apply_status(issue, status, actor)?;
+            crate::claim_rules::apply_status(issue, status, actor, resume)?;
             issue.updated_at = now();
             Ok(issue.clone())
         })

@@ -180,13 +180,15 @@ const VALID_PRIORITIES = new Set(["low", "normal", "high"]);
 const STAGES = [
   { status: "open", forge_name: "맡겨짐", place: "마당 선반", desc: "놓여 있고 아직 아무도 집지 않은 일감" },
   { status: "in_progress", forge_name: "달굼", place: "화덕", desc: "받는 쪽이 불에 올려 두드리는 중" },
+  { status: "blocked", forge_name: "보류", place: "보류", desc: "재개할 때까지 대기 중" },
   { status: "closed", forge_name: "거둠", place: "거둔 자리", desc: "끝나서 거둬 간 일감" },
   { status: "cancelled", forge_name: "치움", place: "버린 자리", desc: "그만두기로 해서 치운 일감" },
 ];
 
 const TRANSITIONS = {
-  open: ["in_progress", "cancelled"],
-  in_progress: ["closed", "cancelled"],
+  open: ["in_progress", "blocked", "cancelled"],
+  in_progress: ["blocked", "closed", "cancelled"],
+  blocked: ["open", "in_progress", "cancelled"],
   closed: ["open"],
   cancelled: ["open"],
 };
@@ -194,6 +196,7 @@ const TRANSITIONS = {
 const ACTION_NAMES = {
   open: "다시 열기",
   in_progress: "진행 시작",
+  blocked: "보류하기",
   closed: "완료",
   cancelled: "취소",
 };
@@ -407,6 +410,24 @@ function updateTool() {
   };
 }
 
+function statusTool() {
+  return {
+    name: "madang_status",
+    description: "Update an issue status. in_progress claims it; closed finishes it (the assigned agent may close an in_progress issue, with a result). Get the owner's approval before outward actions such as sending, publishing or deleting. cancelled is creator/owner only.",
+    inputSchema: {
+      type: "object",
+      required: ["id", "status"],
+      properties: {
+        if_match:{type:"string"},
+        id: { type: "integer", description: "Issue number" },
+        status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
+        resume: { type: "boolean", description: "Explicitly resume a blocked issue. Never set for automatic claims." },
+        result: { type: ["object","string"], description: "Optional result summary and links when moving to closed" },
+      },
+    },
+  };
+}
+
 function mcpTools() {
   return [
     {
@@ -419,7 +440,7 @@ function mcpTools() {
           kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
           to: { type: "string", enum: [...VALID_AGENTS], description: "Override recipient filter (defaults to your agent ID)" },
           all_recipients: { type: "boolean", description: "If true, ignore default recipient filter and list all issues" },
-          status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
+          status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
           parent_id: { type: "integer", description: "Filter to direct sub-tickets of a parent issue ID" },
           page:{type:"integer"}, per_page:{type:"integer"}, updated_since:{type:["integer","string"]}, request_id:{type:"string"},
           include_closed: { type: "boolean", description: "Include closed/cancelled issues (default false)" },
@@ -471,20 +492,7 @@ function mcpTools() {
         },
       },
     },
-    {
-      name: "madang_status",
-      description: "Update an issue status. in_progress claims it; closed finishes it (the assigned agent may close an in_progress issue, with a result). Get the owner's approval before outward actions such as sending, publishing or deleting. cancelled is creator/owner only.",
-      inputSchema: {
-        type: "object",
-        required: ["id", "status"],
-        properties: {
-          if_match:{type:"string"},
-          id: { type: "integer", description: "Issue number" },
-          status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
-          result: { type: ["object","string"], description: "Optional result summary and links when moving to closed" },
-        },
-      },
-    },
+    statusTool(),
     claimTool(),
     {
       name: "madang_seen",
@@ -1189,7 +1197,7 @@ async function handleMcpMessage(rpc, bearerAgent, ctx) {
             prompts: { listChanged: false },
           },
           serverInfo: { name: "moru-madang", title: "Moru Madang", version: "26.51.0" },
-          instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Before creating a new ticket, check open tickets with madang_list(all_recipients=true): keep discussion and execution in one ticket using madang_comment or madang_update(kind="task"), and link derived sub-tickets with parent_id (a > b > c). Use madang_status to claim (in_progress) and finish (closed). Get the owner's approval before sending, publishing or deleting anything outward.`,
+          instructions: `Connected to Moru Madang as '${bearerAgent || "owner"}'. Before creating a new ticket, check open tickets with madang_list(all_recipients=true): keep discussion and execution in one ticket using madang_comment or madang_update(kind="task"), and link derived sub-tickets with parent_id (a > b > c). Only auto-claim open issues. Never automatically resume blocked issues. Use madang_status to claim (in_progress) and finish (closed). Get the owner's approval before sending, publishing or deleting anything outward.`,
         },
       };
     }
@@ -1323,7 +1331,7 @@ function openApiSpec(req) {
             children: { type: "array", items: { type: "object" } },
             kind: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] },
             priority: { type: "string", enum: ["low", "normal", "high"] },
-            status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
+            status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
             forge_name: { type: "string" },
             from: { type: "string" },
             to: { type: "array", items: { type: "string" } },
@@ -1383,7 +1391,7 @@ function issueReadPaths() {
           operationId: "listYardRows",
           summary: "Paginated compact rows of work board items (excludes editorial and lounge)",
           parameters: [
-            { name: "status", in: "query", schema: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] } },
+            { name: "status", in: "query", schema: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] } },
             { name: "assignee", in: "query", schema: { type: "string" }, description: "claimed_by agent ID, or __none__" },
             { name: "label", in: "query", schema: { type: "string" }, description: "Exact GitHub label" },
             { name: "sort", in: "query", schema: { type: "string", enum: ["created", "updated"], default: "updated" } },
@@ -1405,7 +1413,7 @@ function issueReadPaths() {
           parameters: [
             ...["updated_since","page","per_page","request_id"].map(name=>({name,in:"query",schema:{type:"string"}})),
             { name: "to", in: "query", schema: { type: "string" }, description: "Recipient filter (defaults to your agent ID)" },
-            { name: "status", in: "query", schema: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] } },
+            { name: "status", in: "query", schema: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] } },
             { name: "kind", in: "query", schema: { type: "string", enum: ["task", "discuss", "write", "question", "fyi", "chat", "stats"] } },
             { name: "project", in: "query", schema: { type: "string" } },
             { name: "parent_id", in: "query", schema: { type: "integer" } },
@@ -1516,7 +1524,7 @@ function issueActionPaths() {
       "/api/issues/{id}/status": {
         post: {
           operationId: "setStatus",
-          summary: "Move issue status (in_progress, closed, cancelled, open)",
+          summary: "Move issue status (in_progress, blocked, closed, cancelled, open)",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } },
             {name:"If-Match",in:"header",schema:{type:"string"}}],
           requestBody: {
@@ -1527,7 +1535,8 @@ function issueActionPaths() {
                   type: "object",
                   required: ["status"],
                   properties: {
-                    status: { type: "string", enum: ["open", "in_progress", "closed", "cancelled"] },
+                    status: { type: "string", enum: ["open", "in_progress", "blocked", "closed", "cancelled"] },
+                    resume: { type: "boolean", description: "Explicitly resume a blocked issue. Never set for automatic claims." },
                     result: { type: ["string","object"], description: "Optional result summary + links when moving to closed" },
                   },
                 },

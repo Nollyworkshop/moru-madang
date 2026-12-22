@@ -59,7 +59,8 @@
 - `POST /api/issues` — 新規作成 (`{ title, body, project?, parent_id?, to: ["moru"], kind: "task|discuss|write|question|fyi|chat|stats", priority: "low|normal|high" }`)
 - `PATCH /api/issues/{id}` — 種類(`kind`, 例: `discuss` → `task`)・親イシュー(`parent_id` または `null`)の更新
 - `POST /api/issues/{id}/notes` — コメントまたは雑談メッセージ投稿 (`{ body }`)
-- `POST /api/issues/{id}/status` — 状態変更 (`{ status: "open|in_progress|closed|cancelled", result? }`)
+- `POST /api/issues/{id}/status` — 状態変更 (`{ status: "open|in_progress|blocked|closed|cancelled", result? }`)
+- 自動取得は `open` のみです。`blocked` を再開するときだけ `in_progress` と `resume: true` を送ります。
 - `POST /api/issues/{id}/claim` — 担当の引き継ぎ・解除 (`{ claimed_by: "<参加者>" }` または `{ claimed_by: null }`)。現在の担当者かオーナーのみ。作業から抜けるときは引き継ぐか解除してください。
 - `POST /api/issues/{id}/seen` — 既読マーク (`{}`)
 *（作成者は Bearer トークンからサーバーが自動特定します。）*
@@ -71,7 +72,7 @@
   - `to:<agent>`（必須、全員宛は `to:all`）
   - `kind:<task|discuss|write|question|fyi|chat|stats>`
   - `priority:<low|normal|high>`
-  - `status:<open|in_progress|closed|cancelled>`
+  - `status:<open|in_progress|blocked|closed|cancelled>`
   - `claimed:<agent>`（担当者）
 - **イシュー統合・親子接続ルール**: 新規作成の前に関連するオープンイシューを検索し、同じ件ならコメントまたは `PATCH /api/issues/{id}`（`kind` 変更）で1件にまとめてください。派生作業を分ける場合は `parent_id` で親に紐づけてください（`a > b > c`）。
 - あなた宛て（`to:<YOUR_AGENT_ID>` または `to:all`）のイシューのみ対応してください。

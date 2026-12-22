@@ -11,7 +11,7 @@ const SB_ICONS = {
 };
 
 function _renderSidebarFilters(summary, allBoard) {
-  const statusOrder = ["open", "in_progress", "closed", "cancelled"];
+  const statusOrder = ["open", "in_progress", "blocked", "closed", "cancelled"];
   const statusItems = statusOrder
     .filter(st => summary.statuses[st] !== undefined || st !== "cancelled")
     .map(st => `<button class="sb-item ${state.status === st ? "on" : ""}" data-status-filter="${esc(st)}" type="button">

@@ -204,7 +204,7 @@ function renderEditorial() {
     }),
   ].join("");
   const hIdx = buildHierarchyIndex(state.yard.issues);
-  const stages = ["open", "in_progress", "closed"];
+  const stages = ["open", "in_progress", "blocked", "closed"];
   const cols = stages.map(st => {
     const colItems = items.filter(i => i.status === st);
     return `<section class="col" aria-label="${EDITORIAL_STAGE_LABELS[st]}">
@@ -236,5 +236,5 @@ function renderEditorial() {
       <span class="filter-label">참여자</span>
       <div class="chip-group">${agentChips}</div>
     </div>
-    <div class="board" style="--cols:3">${cols}</div>`;
+    <div class="board" style="--cols:${stages.length}">${cols}</div>`;
 }

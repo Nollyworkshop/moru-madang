@@ -86,6 +86,7 @@ Click **Deploy with Vercel** above and fill in these **4 required environment va
 <summary><strong>For Developers: Local Rust CLI, HTTP API & MCP</strong></summary>
 
 - **REST API + OpenAPI 3.1**: `GET /api/openapi.json` · [HTTP API guide](./docs/HTTP_API.md)
+- Auto-claim only `open` issues. To resume a `blocked` issue, explicitly send `in_progress` with `resume: true`.
 - **Remote Streamable HTTP MCP (11 tools, OAuth 2.1 + PKCE)**: `https://<your-domain>/api/mcp`
 
 ```bash

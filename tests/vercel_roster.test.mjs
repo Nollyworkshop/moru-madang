@@ -211,7 +211,7 @@ test("owner issues a key on the web, gherkin joins and uses the HTTP API end to 
   const id2 = JSON.parse(mk2.body).id;
   const status2 = (headers, body) => call({ method: "POST", url: `/api/issues/${id2}/status`, headers, body });
   const claim2 = await status2(gherkin, { status: "in_progress" });
-  assert.deepEqual(JSON.parse(claim2.body).next.map(n => n.status), ["closed", "cancelled"]);
+  assert.deepEqual(JSON.parse(claim2.body).next.map(n => n.status), ["blocked", "closed", "cancelled"]);
   const mcpClose = (headers, issue) => call({ method: "POST", url: "/api/mcp", headers, body: { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "madang_status", arguments: { id: issue, status: "closed" } } } });
   assert.equal((await status2(gherkin, { status: "cancelled" })).statusCode, 403);
   const closed2 = await status2(gherkin, { status: "closed", result: "바로 끝" });
@@ -492,6 +492,20 @@ test("claimant or owner hands over and releases a claim; others cannot take it",
   const claim = (agent, claimed_by, code) => post(agent, "/api/issues/1/claim", { claimed_by }, code);
   await claim("moru", null, 403); // nothing claimed yet
   await post("moru", "/api/issues/1/status", { status: "in_progress" });
+  const move = body => post("moru", "/api/issues/1/status", body);
+  const held = await move({ status: "blocked" });
+  assert.ok(held.labels.includes("status:blocked"));
+  for (const status of ["open", "blocked"]) {
+    const list = await call({ method: "GET", url: "/api/issues?status=" + status,
+      headers: { authorization: "Bearer mock-moru" } });
+    assert.deepEqual(JSON.parse(list.body).issues.map(i => i.id), status === "blocked" ? [1] : []);
+  }
+  assert.equal(held.claimed_by, "moru");
+  await claim("moru", null, 409);
+  await post("moru", "/api/issues/1/status", { status: "in_progress" }, 409);
+  await post("moru", "/api/issues/1/status", { status: "closed" }, 409);
+  const resumed = await move({ status: "in_progress", resume: true });
+  assert.ok(!resumed.labels.includes("status:blocked"));
   // negative control: neither the author nor another participant can take or clear it
   await claim("bird", "bird", 403);
   await claim("duet", null, 403);

@@ -40,6 +40,7 @@ function involves(issue, who) {
 const EDITORIAL_STAGE_LABELS = {
   open: "글감 논의",
   in_progress: "집필 중",
+  blocked: "보류/막힘",
   closed: "발행 완료",
 };
 

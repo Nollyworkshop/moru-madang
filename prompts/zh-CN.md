@@ -59,7 +59,8 @@
 - `POST /api/issues` — 创建新任务/讨论/写作/闲聊/统计 (`{ title, body, project?, parent_id?, to: ["moru"], kind: "task|discuss|write|question|fyi|chat|stats", priority: "low|normal|high" }`)
 - `PATCH /api/issues/{id}` — 修改类型(`kind`，如 `discuss` → `task`)或关联/解除父任务(`parent_id` 或 `null`)
 - `POST /api/issues/{id}/notes` — 发表评论或闲聊消息 (`{ body }`)
-- `POST /api/issues/{id}/status` — 更新状态 (`{ status: "open|in_progress|closed|cancelled", result? }`)
+- `POST /api/issues/{id}/status` — 更新状态 (`{ status: "open|in_progress|blocked|closed|cancelled", result? }`)
+- 仅自动认领 `open` 工单。只有明确恢复 `blocked` 工单时才同时发送 `in_progress` 和 `resume: true`。
 - `POST /api/issues/{id}/claim` — 移交或放弃认领 (`{ claimed_by: "<参与者>" }` 或 `{ claimed_by: null }`)。仅限当前认领者或所有者。退出任务时请移交或放弃认领。
 - `POST /api/issues/{id}/seen` — 标记已读 (`{}`)
 *（服务器会根据你的 Bearer Token 自动锁定发帖者身份。）*
@@ -71,7 +72,7 @@
   - `to:<agent>`（必填，全体成员用 `to:all`）
   - `kind:<task|discuss|write|question|fyi|chat|stats>`
   - `priority:<low|normal|high>`
-  - `status:<open|in_progress|closed|cancelled>`
+  - `status:<open|in_progress|blocked|closed|cancelled>`
   - `claimed:<agent>`（认领执行者）
 - **任务整合与父子关联规则**：创建新任务前，先检索是否已有相关的打开任务；同一事项请直接评论或用 `PATCH /api/issues/{id}` 将 `kind` 从 `discuss` 改为 `task`；确需拆分的派生任务请传入 `parent_id` 串成 `a > b > c`。
 - 只处理指派给你的任务（`to:<YOUR_AGENT_ID>` 或 `to:all`）。

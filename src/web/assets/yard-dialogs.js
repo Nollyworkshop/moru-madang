@@ -71,7 +71,7 @@ async function renderDrawer(id, fetchFresh = false) {
   const keepActor = ($("#move-actor") && $("#move-actor").value) ? $("#move-actor").value : keepAuthor;
   const keepDraft = $("#note-body") ? $("#note-body").value : "";
   const canClose = issue.next.some(n => n.status === "closed");
-  const primaryNext = issue.status === "open" ? "in_progress" : "closed";
+  const primaryNext = issue.status === "open" || issue.status === "blocked" ? "in_progress" : "closed";
 
   const bodyHtml = renderRichText(issue.body);
   const hIdx = buildHierarchyIndex(state.yard?.issues || []);
@@ -139,7 +139,11 @@ async function renderDrawer(id, fetchFresh = false) {
         </div>
         ${canClose ? `<textarea id="result-input-text" class="result-input" rows="2" placeholder="완료 시 남길 결과 요약이나 링크 (선택)">${esc(issue.result?.summary || issue.result || "")}</textarea>` : ""}
         <div class="move-row">
-          ${issue.next.map(n => `<button type="button" class="move-btn to-${esc(n.status)} ${n.status === primaryNext ? "is-primary" : ""}" data-status="${esc(n.status)}">${esc(ACTION_LABELS[n.status] || n.action)}</button>`).join("")}
+          ${issue.next.map(n => {
+            const resume = issue.status === "blocked" && n.status === "in_progress";
+            const label = resume ? "재개하기" : ACTION_LABELS[n.status] || n.action;
+            return `<button type="button" class="move-btn to-${esc(n.status)} ${n.status === primaryNext ? "is-primary" : ""}" data-status="${esc(n.status)}" data-resume="${resume}">${esc(label)}</button>`;
+          }).join("")}
         </div>
       </div>
 

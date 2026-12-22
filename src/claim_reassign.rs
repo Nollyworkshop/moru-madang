@@ -10,6 +10,9 @@ pub(crate) fn apply_claim(issue: &mut Issue, next: Option<Agent>, actor: Agent) 
             "일감 #{}의 담당은 지금 담당자나 주인(owner)만 넘기거나 내려놓을 수 있습니다", issue.id
         )));
     }
+    if issue.status == Status::Blocked {
+        return Err(StoreError::Conflict("보류 중에는 담당자를 변경할 수 없습니다".into()));
+    }
     if issue.status.is_terminal() || issue.claimed_by.is_none() {
         return Err(StoreError::Conflict(format!(
             "일감 #{}에는 넘기거나 내려놓을 담당이 없습니다 (끝난 일감은 담당을 남깁니다)", issue.id
