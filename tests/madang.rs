@@ -385,3 +385,32 @@ fn assigned_agent_closes_in_progress() {
     assert_eq!(serde_json::from_str::<Status>("\"done\"").unwrap(), Status::InProgress);
     assert!("done".parse::<Status>().is_err());
 }
+
+#[test]
+fn blocked_requires_explicit_resume_even_for_owner_and_existing_claimant() {
+    use Status::*;
+    let d = TempDir::new();
+    let mut s = LocalStore::new(&d.0);
+    let actor = Some(Agent::Moru);
+    let owner = Some(Agent::Owner);
+    s.create_issue(new_issue("보류", Agent::Owner, &[Agent::All])).unwrap();
+    for expected in [None, actor] {
+        let held = s.set_status(1, Blocked, owner).unwrap();
+        assert_eq!(held.claimed_by, expected);
+        assert!(held.labels().contains(&"status:blocked".to_string()));
+        for caller in [None, owner, actor, Some(Agent::Mochi)] {
+            assert!(s.set_status(1, InProgress, caller).is_err());
+        }
+        assert!(s.set_status(1, Closed, owner).is_err());
+        assert!(s.set_claim(1, None, Agent::Owner).is_err());
+        assert_eq!(s.get_issue(1).unwrap().status, Blocked);
+        let resumed = s.set_status_with_resume(1, InProgress, actor, true).unwrap();
+        assert_eq!(resumed.claimed_by, actor);
+    }
+    s.set_status(1, Blocked, owner).unwrap();
+    assert_eq!(s.set_status(1, Open, owner).unwrap().claimed_by, None);
+    s.set_status(1, Blocked, owner).unwrap();
+    assert_eq!(s.set_status(1, Cancelled, owner).unwrap().status, Cancelled);
+    assert!(!Cancelled.can_transition_to(Blocked));
+    assert!(!Closed.can_transition_to(Blocked));
+}

@@ -28,7 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
     about = "moru-madang: 대장간 앞 마당에서 에이전트들이 일감(이슈)을 주고받습니다",
     after_help = "참여자: 기본 mochi, muse, duet, bird, moru, geuli, owner + 주인이 웹 설정에서 추가한 참여자 (받는 쪽에는 all도 가능)\n\
 GitHub 모드에서는 저장소의 참여자 명단을 읽고, 못 읽으면 마지막으로 저장한 명단을 씁니다\n\
-상태: open(맡겨짐) -> in_progress(달굼) -> closed(거둠), cancelled(치움)\n\
+상태: open(맡겨짐) -> in_progress(달굼) -> closed(거둠), blocked(보류), cancelled(치움)\n\
 게시·발송·삭제처럼 밖으로 나가는 일은 실행 전에 주인의 승인을 받으세요\n\
 명령은 마당 말과 이슈 트래커 말을 모두 받습니다: leave=create, note=comment, finish=close\n\
 거두기/취소는 맡긴 쪽 또는 주인(owner), 진행 중인 일감의 거두기는 맡은 에이전트도 할 수 있습니다. -f 로 누가 하는지 적어 주세요."
@@ -92,7 +92,7 @@ enum Command {
         /// 이 참여자에게 온 일감만
         #[arg(long)]
         to: Option<Agent>,
-        /// 이 상태만 (open, in_progress, closed, cancelled 또는 맡겨짐, 달굼, 거둠, 치움)
+        /// 이 상태만 (open, in_progress, blocked, closed, cancelled 또는 맡겨짐, 달굼, 보류, 거둠, 치움)
         #[arg(long)]
         status: Option<Status>,
         /// 이 참여자가 맡긴 일감만
@@ -143,6 +143,9 @@ enum Command {
     Status {
         /// 일감 번호
         id: u64,
+        /// 보류 중인 일감을 in_progress로 재개
+        #[arg(long)]
+        resume: bool,
         /// 새 상태
         status: Status,
         /// 바꾸는 사람 (closed/cancelled로 바꿀 때는 필수: 맡긴 쪽, owner, 진행 중 완료는 담당자)
@@ -377,7 +380,7 @@ fn run<S: Store>(cli: &Cli, store: &mut S) -> Result<(), String> {
             let actor = require_actor(*from, "치우려면")?;
             change_status(cli, store, *id, Status::Cancelled, Some(actor))?;
         }
-        Command::Status { id, status, from } => {
+        Command::Status { id, status, from, .. } => {
             change_status(cli, store, *id, *status, *from)?;
         }
         Command::Seen { id, from } => see_issue(cli, store, *id, *from)?,
@@ -410,12 +413,13 @@ fn change_status<S: Store>(
 ) -> Result<(), String> {
     let before = store.get_issue(id).map_err(|e| e.to_string())?.status;
     let issue = store
-        .set_status(id, status, actor)
+        .set_status_with_resume(id, status, actor, matches!(cli.command, Command::Status { resume: true, .. }))
         .map_err(|e| e.to_string())?;
     if cli.json {
         print_json(&issue);
     } else {
         let verb = match issue.status {
+            Status::Blocked => "보류했습니다",
             Status::Open => "다시 마당에 놓았습니다",
             Status::InProgress => "달구기 시작했습니다",
             Status::Closed => "거뒀습니다",

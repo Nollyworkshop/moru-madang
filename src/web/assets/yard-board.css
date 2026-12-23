@@ -134,6 +134,7 @@
 
 .status-dot.st-open { background: #52525b; }
 .status-dot.st-in_progress { background: var(--amber); }
+.status-dot.st-blocked { background: var(--amber); border: 2px solid var(--ink); }
 .status-dot.st-closed { background: var(--ink); }
 .status-dot.st-cancelled { background: var(--ink-4); }
 

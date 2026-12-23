@@ -28,6 +28,7 @@ export function ticketProtocol() {
   function change(issue, actor, args, transitions) {
     const next = args.status;
     if (next === "in_progress") {
+      if (issue.status === "blocked" && args.resume !== true) fail(409, "Blocked issue requires explicit resume");
       if (actor !== "owner" && ((issue.claimed_by && issue.claimed_by !== actor)
         || !(issue.to.includes(actor) || issue.to.includes("all")))) fail(409,"Claim conflict");
     }
@@ -49,6 +50,7 @@ export function ticketProtocol() {
   // Hand over (next = agent id) or release (next = null) the claim. Claimant or owner only.
   function reassign(issue, actor, next) {
     if (actor !== "owner" && actor !== issue.claimed_by) fail(403, "Only claimant or owner can reassign");
+    if (issue.status === "blocked") fail(409, "Issue is blocked");
     if (issue.status !== "open" && issue.status !== "in_progress") fail(409, "Issue is finished");
     if (!issue.claimed_by) fail(409, "Not claimed");
     if (next === null) {

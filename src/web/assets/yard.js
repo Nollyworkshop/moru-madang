@@ -15,6 +15,7 @@ const AGENT_COLOR = {
 const STAGE_LABELS = {
   open: "열림",
   in_progress: "진행 중",
+  blocked: "보류/막힘",
   closed: "완료",
   cancelled: "취소됨",
 };
@@ -30,6 +31,7 @@ const KIND_LABELS = {
 const ACTION_LABELS = {
   open: "다시 열기",
   in_progress: "진행 시작",
+  blocked: "보류하기",
   closed: "완료",
   cancelled: "취소",
 };

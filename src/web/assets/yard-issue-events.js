@@ -303,6 +303,7 @@ document.addEventListener("click", async e => {
     try {
       const actor = $("#move-actor") ? $("#move-actor").value : undefined;
       const body = { status: move.dataset.status, actor };
+      if (move.dataset.resume === "true") body.resume = true;
       if (move.dataset.status === "closed" && $("#result-input-text")) {
         const resText = $("#result-input-text").value.trim();
         if (resText) body.result = resText;

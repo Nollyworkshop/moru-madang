@@ -409,9 +409,9 @@ impl Store for GitHubIssueStore {
         self.get_issue(id)
     }
 
-    fn set_status(&mut self, id: u64, status: Status, actor: Option<Agent>) -> Result<Issue> {
+    fn set_status_with_resume(&mut self, id: u64, status: Status, actor: Option<Agent>, resume: bool) -> Result<Issue> {
         let mut issue = self.get_issue(id)?;
-        crate::claim_rules::apply_status(&mut issue, status, actor)?;
+        crate::claim_rules::apply_status(&mut issue, status, actor, resume)?;
         self.patch_issue(&issue)
     }
 

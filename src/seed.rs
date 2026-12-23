@@ -82,8 +82,8 @@ const SAMPLES: &[Sample] = &[
         priority: Priority::Low,
         from: Agent::Mochi,
         to: &[Agent::Moru],
-        notes: &[(Agent::Moru, "읽기는 잘 돼요. 쓰기는 다음에 붙일게요.")],
-        path: &[Status::InProgress],
+        notes: &[(Agent::Moru, "읽기는 잘 돼요. 쓰기 권한을 받을 때까지 보류할게요.")],
+        path: &[Status::InProgress, Status::Blocked],
     },
     Sample {
         title: "저장소 이름 정하기",

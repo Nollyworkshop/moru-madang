@@ -152,9 +152,9 @@ async fn leave_note_and_move_through_the_yard() {
 
     let (s, yard, _) = call(&app, "GET", "/api/yard", None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(yard["stages"].as_array().unwrap().len(), 4);
+    assert_eq!(yard["stages"].as_array().unwrap().len(), 5);
     assert_eq!(yard["stages"][1]["forge_name"], "달굼");
-    assert_eq!(yard["stages"][3]["forge_name"], "치움");
+    assert_eq!(yard["stages"][4]["forge_name"], "치움");
     assert!(yard["issues"].as_array().unwrap().is_empty());
     assert!(yard["agents"].as_array().unwrap().iter()
         .any(|agent| agent["id"] == "geuli" && agent["name"] == "글리"));
@@ -170,15 +170,24 @@ async fn leave_note_and_move_through_the_yard() {
     assert_eq!(it["to"], json!(["geuli"]));
     let id = it["id"].as_u64().unwrap();
     let next: Vec<&str> = it["next"].as_array().unwrap().iter().map(|n| n["status"].as_str().unwrap()).collect();
-    assert_eq!(next, ["in_progress", "cancelled"]);
+    assert_eq!(next, ["in_progress", "blocked", "cancelled"]);
 
     let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/notes"),
         Some(json!({"author": "geuli", "body": "집었어요"}))).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(it["comments"][0]["body"], "집었어요");
 
+    let path = format!("/api/issues/{id}/status");
+    let (s, _, _) = call(&app, "POST", &path, Some(json!({"status":"blocked"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = call(&app, "POST", &path, Some(json!({"status":"in_progress","actor":"geuli"}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (_, held, _) = call(&app, "GET", "/api/issues?status=blocked", None).await;
+    assert_eq!(held["issues"][0]["id"], id);
+    let (_, available, _) = call(&app, "GET", "/api/issues?status=open", None).await;
+    assert_eq!(available["issues"], json!([]));
     // 마당 말로도 상태를 받는다
-    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "달굼", "actor": "geuli"}))).await;
+    let (s, it, _) = call(&app, "POST", &format!("/api/issues/{id}/status"), Some(json!({"status": "달굼", "actor": "geuli", "resume": true}))).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(it["status"], "in_progress");
     assert_eq!(it["claimed_by"], "geuli");

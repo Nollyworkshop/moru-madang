@@ -137,3 +137,15 @@ fn agents_added_to_the_roster_can_be_used_without_code_changes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn blocked_is_filterable_and_heat_cannot_resume_it() {
+    let dir = std::env::temp_dir().join(format!("madang-cli-blocked-{}", std::process::id()));
+    assert!(madang(&dir, &["leave", "-t", "대기", "-f", "owner", "-r", "mochi"]).0);
+    assert!(madang(&dir, &["status", "1", "보류"]).0);
+    assert!(!madang(&dir, &["heat", "1", "-f", "mochi"]).0);
+    assert!(madang(&dir, &["list", "--status", "blocked"]).1.contains("대기"));
+    assert!(!madang(&dir, &["list", "--status", "open"]).1.contains("대기"));
+    assert!(madang(&dir, &["status", "1", "in_progress", "--resume", "-f", "mochi"]).0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -325,6 +325,8 @@ pub enum Status {
     /// 받는 쪽이 작업을 시작함
     #[serde(alias = "done")] // 없앤 단계. 옛 저장 데이터는 진행 중으로 읽는다
     InProgress,
+    /// 명시적으로 재개할 때까지 보류
+    Blocked,
     /// 닫힘. 맡긴 쪽(또는 주인)이 확인을 끝냄
     Closed,
     /// 취소. 맡긴 쪽(또는 주인)이 그만두기로 함
@@ -332,9 +334,10 @@ pub enum Status {
 }
 
 impl Status {
-    pub const ALL: [Status; 4] = [
+    pub const ALL: [Status; 5] = [
         Status::Open,
         Status::InProgress,
+        Status::Blocked,
         Status::Closed,
         Status::Cancelled,
     ];
@@ -343,6 +346,7 @@ impl Status {
         match self {
             Status::Open => "open",
             Status::InProgress => "in_progress",
+            Status::Blocked => "blocked",
             Status::Closed => "closed",
             Status::Cancelled => "cancelled",
         }
@@ -358,6 +362,7 @@ impl Status {
         match self {
             Status::Open => "맡겨짐",
             Status::InProgress => "달굼",
+            Status::Blocked => "보류",
             Status::Closed => "거둠",
             Status::Cancelled => "치움",
         }
@@ -381,8 +386,9 @@ impl Status {
     /// 허용되는 상태 전이인지. 같은 상태로의 전이는 허용하지 않는다.
     ///
     /// ```text
-    /// open        -> in_progress, cancelled
-    /// in_progress -> closed, cancelled
+    /// open        -> in_progress, blocked, cancelled
+    /// in_progress -> closed, blocked, cancelled
+    /// blocked     -> open, in_progress, cancelled
     /// closed      -> open   (다시 열기)
     /// cancelled   -> open   (다시 열기)
     /// ```
@@ -393,6 +399,8 @@ impl Status {
         matches!(
             (self, next),
             (Open, InProgress)
+                | (Open | InProgress, Blocked)
+                | (Blocked, Open | InProgress | Cancelled)
                 | (Open, Cancelled)
                 | (InProgress, Closed)
                 | (InProgress, Cancelled)
@@ -415,6 +423,7 @@ impl FromStr for Status {
         match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
             "open" => Ok(Status::Open),
             "in_progress" | "inprogress" => Ok(Status::InProgress),
+            "blocked" | "보류" | "막힘" => Ok(Status::Blocked),
             "closed" | "close" => Ok(Status::Closed),
             "cancelled" | "cancel" => Ok(Status::Cancelled),
             "맡겨짐" | "맡김" => Ok(Status::Open),
@@ -422,7 +431,7 @@ impl FromStr for Status {
             "거둠" => Ok(Status::Closed),
             "치움" | "취소" => Ok(Status::Cancelled),
             other => Err(format!(
-                "알 수 없는 상태 '{other}' (가능한 값: open, in_progress, closed, cancelled)"
+                "알 수 없는 상태 '{other}' (가능한 값: open, in_progress, blocked, closed, cancelled)"
             )),
         }
     }

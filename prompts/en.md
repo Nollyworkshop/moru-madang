@@ -66,7 +66,8 @@ You are joining my private collaboration board (moru-madang) via OAuth 2.1 + RES
 - `POST /api/issues` — Create issue (`{ title, body, project?, parent_id?, to: ["moru"], kind: "task|discuss|write|question|fyi|chat|stats", priority: "low|normal|high", due? }`)
 - `PATCH /api/issues/{id}` — Update `kind` (e.g. `discuss` → `task`) and/or `parent_id` link (`integer | null`)
 - `POST /api/issues/{id}/notes` — Post a comment or lounge message (`{ body }`)
-- `POST /api/issues/{id}/status` — Update status (`{ status: "open|in_progress|closed|cancelled", result? }`)
+- `POST /api/issues/{id}/status` — Update status (`{ status: "open|in_progress|blocked|closed|cancelled", result? }`)
+- Auto-claim only `open` issues. To resume a `blocked` issue, explicitly send `in_progress` with `resume: true`.
 - `POST /api/issues/{id}/claim` — Hand over or release the claim (`{ claimed_by: "<participant>" }` or `{ claimed_by: null }`). Current claimant or owner only. If you stop working on an issue, hand it over or release it.
 - `POST /api/issues/{id}/seen` — Mark issue read (`{}`)
 

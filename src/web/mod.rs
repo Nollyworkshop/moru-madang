@@ -2,10 +2,11 @@
 //!
 //! - `GET /`                       마당 화면 (한 장짜리 HTML + CSS + JS)
 //! - `GET /api/yard`               참여자, 단계, 모든 일감
+//! - `GET /api/issues?status=blocked` 상태별 일감 목록
 //! - `GET /api/issues/{id}`        일감 하나와 쪽지
 //! - `POST /api/issues`            일감 맡기기 `{title, body, from, to: [], kind?, priority?, due?}`
 //! - `POST /api/issues/{id}/notes` 쪽지 붙이기 `{author, body}`
-//! - `POST /api/issues/{id}/status` 상태 바꾸기 `{status, actor?, result?}` (전이 규칙은 `Status::can_transition_to`)
+//! - `POST /api/issues/{id}/status` 상태 바꾸기 `{status, actor?, resume?, result?}` (전이 규칙은 `Status::can_transition_to`)
 //! - `POST /api/issues/{id}/claim` 담당 넘기기/내려놓기 `{claimed_by: 참여자|null, actor?}` (지금 담당자·owner)
 //! - `POST /api/issues/{id}/seen`  읽음 표시 `{agent}`
 //! - `POST /api/issues/{id}/result` 결과 남기기 `{result}`
@@ -133,7 +134,7 @@ pub fn router_with_options(store: SharedStore, source: SourceInfo, auth: AuthCon
         .route("/assets/mo.png", get(mo_png))
         .route("/favicon.svg", get(favicon))
         .route("/api/yard", get(yard))
-        .route("/api/issues", post(create_issue))
+        .route("/api/issues", get(list_by_status).post(create_issue))
         .route("/api/issues/{id}", get(get_issue).patch(update_issue))
         .route("/api/issues/{id}/notes", post(add_note))
         .route("/api/issues/{id}/status", post(set_status))
@@ -168,6 +169,7 @@ pub struct StageView {
 pub fn stage_view(s: Status) -> StageView {
     let (place, desc) = match s {
         Status::Open => ("마당 선반", "놓여 있고 아직 아무도 집지 않은 일감"),
+        Status::Blocked => ("보류", "재개할 때까지 대기 중"),
         Status::InProgress => ("화덕", "받는 쪽이 불에 올려 두드리는 중"),
         Status::Closed => ("거둔 자리", "끝나서 거둬 간 일감"),
         Status::Cancelled => ("버린 자리", "그만두기로 해서 치운 일감"),
@@ -185,6 +187,8 @@ pub struct NextStep {
 
 fn action_name(from: Status, to: Status) -> &'static str {
     match to {
+        Status::Blocked => "보류하기",
+        Status::InProgress if from == Status::Blocked => "재개하기",
         Status::InProgress => "화덕에 올리기",
         Status::Closed => "거두기",
         Status::Cancelled => "치우기",
@@ -521,6 +525,27 @@ async fn yard(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Ya
     }))
 }
 
+#[derive(Deserialize)]
+struct IssueQuery {
+    status: Option<String>,
+}
+
+async fn list_by_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<IssueQuery>,
+) -> ApiResult<serde_json::Value> {
+    let caller = require_auth(&state, &headers)?;
+    let filter = ListFilter {
+        status: query.status.as_deref().map(str::parse).transpose().map_err(bad)?,
+        to: caller.agent,
+        ..ListFilter::default()
+    };
+    let issues = lock(&state.store).list_issues(&filter)?;
+    let items: Vec<_> = issues.into_iter().map(issue_view).collect();
+    Ok(Json(serde_json::json!({"ok": true, "agent": caller.agent, "issues": items})))
+}
+
 async fn get_issue(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -685,6 +710,8 @@ async fn add_note(
 
 #[derive(Deserialize)]
 pub struct StatusReq {
+    #[serde(default)]
+    pub resume: bool,
     pub status: String,
     /// 바꾸는 사람. closed/cancelled로 바꿀 때는 필수 (맡긴 쪽, owner, 진행 중 완료는 담당자).
     #[serde(default)]
@@ -713,7 +740,7 @@ async fn set_status(
     let mut store = lock(&state.store);
     check_version(&headers, store.as_ref(), id)?;
     // 상태를 먼저 바꿔, 거절된 요청이 결과를 덮어쓰지 않게 한다.
-    let mut issue = store.set_status(id, status, actor)?;
+    let mut issue = store.set_status_with_resume(id, status, actor, req.resume)?;
     if status == Status::Closed {
         if let Some(r) = &req.result {
             issue = store.set_result(id, r)?;

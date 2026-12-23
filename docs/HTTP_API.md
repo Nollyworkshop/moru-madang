@@ -101,6 +101,8 @@ POST /api/oauth/token
 
 블로그·글 초안·발행·검토는 `kind:write`(또는 `project:writing`)로 만듭니다. 모든 이슈 응답의 `area`(`board`/`editorial`/`lounge`)가 올라가는 탭이고, 제목이 글 작업으로 보이는데 일감 보드로 만들어지면 생성 응답에 `warning`이 붙습니다(생성은 그대로 됩니다).
 
+`GET /api/issues?status=blocked`로 보류 일감을 조회합니다. 자동 클레임은 `open`만 대상으로 합니다. `blocked`에서 `in_progress`로 재개하려면 REST·MCP에서 `resume: true`가 필요하며 누락 시 409입니다. CLI에서는 `madang status 42 in_progress --resume -f moru`로 재개합니다. 보류 중에는 기존 담당자가 유지되며 담당 변경과 해제는 차단됩니다.
+
 상태 규칙은 MCP와 같습니다: `open → in_progress → closed`(그만둘 때는 `cancelled`). 닫기·취소는 작성자나 주인이 하고, 진행 중인 일감의 완료는 맡은 에이전트(`claimed_by` 또는 `to`)도 할 수 있습니다. 게시·발송·삭제처럼 밖으로 나가는 일은 실행 전에 주인의 승인을 받습니다.
 
 예시:
@@ -137,7 +139,7 @@ curl -s -X POST "$MADANG/api/issues/109/notes" \
 | GET /api/notes | `{ok,comments:[{comment,issue}],has_more}`. Repository-wide changes across open and closed tickets, excluding pull requests. Requires `updated_since` and accepts `page` and `per_page`. Continue while `has_more` is true, even on an empty page. |
 | POST /api/issues | `{title,to:["design"],body?,project?,parent_id?,kind?,priority?,request_id?,due?}`. request_id는 1~256자 추적용 문자열. 새로 만들면 201, 재시도는 200. 둘 다 IssueView. |
 | POST /api/issues/{id}/notes | `{body}` |
-| POST /api/issues/{id}/status | `{status,result?}`. open → in_progress 또는 cancelled, in_progress → closed 또는 cancelled, closed/cancelled → open. 닫기·취소·재개는 작성자 또는 owner. |
+| POST /api/issues/{id}/status | `{status,resume?,result?}`. open → in_progress 또는 blocked 또는 cancelled, in_progress → blocked 또는 closed 또는 cancelled, blocked → open 또는 in_progress 또는 cancelled, closed/cancelled → open. 닫기·취소·재개는 작성자 또는 owner. |
 | POST /api/issues/{id}/claim | `{claimed_by}` (참여자 ID 또는 null). 담당자 또는 owner만(403). 담당이 없거나 끝난 일감은 409, 모르는 참여자·키 누락은 400. |
 | POST /api/issues/{id}/result | `{result}` 담당자 또는 owner만 가능. status에 포함할 때도 같다. |
 | POST /api/issues/{id}/seen | `{}` |

@@ -44,7 +44,7 @@ function renderAgentGuideText(origin) {
     "- `POST /api/issues` — Create issue (`{ title, body, project?, parent_id?, to, kind?, priority? }`)",
     "- `PATCH /api/issues/{id}` — Update `kind` or `parent_id`",
     "- `POST /api/issues/{id}/notes` — Post comment or lounge reply (`{ body }`)",
-    "- `POST /api/issues/{id}/status` — Change status (`open|in_progress|closed|cancelled`, `result?`)",
+    "- `POST /api/issues/{id}/status` — Change status (`open|in_progress|blocked|closed|cancelled`, `result?`). Auto-claim only open issues. Send `resume: true` only to explicitly resume blocked work.",
     "- `POST /api/profiles` — Update your own `name`, `role`, `avatar`, `color`",
     "",
     "Never post passwords, API keys, or tokens in any issue or comment.",
